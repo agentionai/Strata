@@ -319,6 +319,10 @@ def gsq_hidden(build, backend=None, components=None, *, public: bool | None = No
             return "AtomicChat Uncensored GGUF builds have been validated on CUDA only."
         if app_too_old("atomic"):
             return f"{build} needs Strata app {APP_FEATURE_MIN['atomic']} or newer"
+    if build in GYRO_BUILDS:
+        if app_too_old("gyro"):
+            return f"{GGUF_QUANTS[build]['title']} needs Strata app {APP_FEATURE_MIN['gyro']} or newer"
+        return gsq_engine_too_old(build, str(backend or "cuda").lower(), components)
     if build not in GSQ_BUILDS:
         return None
     be = str(backend or "cuda").lower()
@@ -347,8 +351,10 @@ ENGINE_TOO_OLD = "This build needs engine {need} or newer; update Strata first"
 
 
 def gsq_engine_need(build, backend=None) -> str | None:
-    """The first engine a GSQ-RCO build runs on, on this backend (None: not a gated build).  The kquants: ENGINE_FEATURE_MIN["gsq_kq"] on CUDA / HIP / SYCL, METAL_KQ_ENGINE on a Mac; the other
-    GSQ-RCO builds: ENGINE_FEATURE_MIN["gsq_rco"]."""
+    """The first engine a GSQ-RCO or Gyro build runs on, on this backend (None: not a gated build).  The kquants: ENGINE_FEATURE_MIN["gsq_kq"] on CUDA / HIP / SYCL, METAL_KQ_ENGINE on a Mac; the other
+    GSQ-RCO builds: ENGINE_FEATURE_MIN["gsq_rco"]; Agention Gyro builds: ENGINE_FEATURE_MIN["gyro"]."""
+    if build in GYRO_BUILDS:
+        return ENGINE_FEATURE_MIN["gyro"]
     if build not in GSQ_BUILDS:
         return None
     if build in KQ_BUILDS or build in ABIRAY_BUILDS:
@@ -617,6 +623,7 @@ ENGINE_FEATURE_MIN = {"parallel": "0.1.75", "ram_reserve": "0.1.75", "context_1m
 #: nv_fast: the per-tier NVIDIA speed defaults (NV_FAST_DEFAULTS) were measured on the engine of 0.2.34 (components 0.1.84); an older engine keeps the released behaviour.
 #: (its own statement, so a branch that adds another key to the table above merges without touching this line)
 ENGINE_FEATURE_MIN["nv_fast"] = "0.1.84"
+ENGINE_FEATURE_MIN["gyro"] = "0.1.92"
 #: hip_linux_kv_grow: the engine of 0.2.34 (components 0.1.84) is the first with the Linux HIP elastic K/V grow order; the Control adds --kv-grow on the Linux hip main route (hip_linux_main_kv_grow) only from here on.
 #: rtx30_exact: the engine of 0.2.33 (components 0.1.83) is the first one with the RTX 30 (sm_86) switches (STRATA_RTX30_Q4_EXACT); an older engine ignores the name, so the Control adds it only from here on.
 #: gsq_kq: the kquants (KQ_BUILDS) run on the engine of 0.2.32 (components 0.1.81) or newer: its Q2_K / Q3_K / Q2_0 expert pairs on CUDA, HIP and SYCL are the ones the kquants were tested with (an older engine is not offered them).
@@ -716,7 +723,7 @@ def engine_declares(flag: str, components=None) -> bool:
 #: APP FEATURES BY APP VERSION: the Strata app (STRATA_APP_VERSION, which the desktop shell passes to the host and through it to Control) that shows a feature right.  0.1.76 ships
 #: to the 0.2.28 app without an app update (owner 12-07: "GSQ-RCO via the Terminal now, in the app with the next app release"): that app lists GSQ-RCO under its raw name, shows
 #: Drafting "Off" while the draft layer runs and offers no Loop for it.  The next app shows them with no Control change.
-APP_FEATURE_MIN = {"gsq_rco": "0.2.29", "gsq_rco_q2kxl": "0.2.30", "ud_q4_k_m": "0.2.31", "gsq_abl": "0.2.31", "gsq_ukis": "0.2.31", "gsq_kq": "0.2.32", "ple_choice": "0.2.32", "atomic": "0.2.37", "abiray": "0.2.37"}          # gsq_rco_q2kxl: GSQ-RCO-Q2_K_XL is in the app tables from 0.2.30; the 0.2.29 app never lists it, the Terminal does.  ud_q4_k_m: the same for UD-Q4_K_M, from 0.2.31 (the 0.2.30 app was built without it)
+APP_FEATURE_MIN = {"gsq_rco": "0.2.29", "gsq_rco_q2kxl": "0.2.30", "ud_q4_k_m": "0.2.31", "gsq_abl": "0.2.31", "gsq_ukis": "0.2.31", "gsq_kq": "0.2.32", "ple_choice": "0.2.32", "atomic": "0.2.37", "abiray": "0.2.37", "gyro": "0.2.40"}          # gsq_rco_q2kxl: GSQ-RCO-Q2_K_XL is in the app tables from 0.2.30; the 0.2.29 app never lists it, the Terminal does.  ud_q4_k_m: the same for UD-Q4_K_M, from 0.2.31 (the 0.2.30 app was built without it)
 
 
 def app_too_old(feature: str, environ=None) -> str | None:
@@ -1669,6 +1676,10 @@ BUILD_ABOUT = {
     "GSQ-RCO-Q3_K_XL": "ISTA-DASLab's GSQ-RCO K-quant Q3_K_XL GGUF of the model, 4.0 bits per weight (community-supported): higher quality, for 24 GB cards; has its own draft layer; prepared for the engine at install",
     "GSQ-RCO-Q4_K_S": "ISTA-DASLab's GSQ-RCO K-quant Q4_K_S GGUF of the model, 4.5 bits per weight (community-supported): the best quality of their builds, for 24 GB cards or more; has its own draft layer; prepared for the engine at install",
     "GSQ-RCO-Q4_K_S-abliterated": "Abiray's abliterated (uncensored) GSQ-RCO K-quant Q4_K_S GGUF of the model, 4.5 bits per weight (community-made): ISTA's Q4_K_S with fewer refusals; has its own draft layer; prepared for the engine at install",
+    "Agention-Gyro-M": "Agention's Gyro-M trellis GGUF (TQ2_T experts + Q8_0 backbone, 11.36 GiB): fits on 16 GB cards with its own in-file draft layer",
+    "Agention-Gyro-M-fast": "Agention's Gyro-M-fast trellis GGUF (TQ2_T experts + closed-loop fast backbone, 10.64 GiB): fastest 16 GB build with its own in-file draft layer",
+    "Agention-Gyro-L": "Agention's Gyro-L trellis GGUF (TQP6/TQP7 experts + Q8_0 backbone, 15.73 GiB): higher quality for 24 GB cards with its own in-file draft layer",
+    "Agention-Gyro-L-fast": "Agention's Gyro-L-fast trellis GGUF (TQP6/TQP7 experts + closed-loop fast backbone, 15.01 GiB): fast high-quality 24 GB build with its own in-file draft layer",
     "Compact": "the smallest build: for a 12 to 16 GB graphics card, or a Mac or PC with limited memory",
     "Balanced": "the middle build: for a 24 GB graphics card",
     "Ultra": "the best quality: for a card of 32 GB or more",
@@ -1684,12 +1695,18 @@ GGUF_BUILDS = ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS", "UD-Q5_K_XL", "UD-Q6_K_X
                "UkisAI-GSQ-RCO-IQ2_S", "UkisAI-GSQ-RCO-Q2_K_XL", "UkisAI-GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-IQ3_S",
                "GSQ-RCO-Q3_K_XXS", "GSQ-RCO-Q3_K", "GSQ-RCO-Q3_K_XL", "GSQ-RCO-Q4_K_S",
                "AD-Uncensored-IQ2_XXS", "AD-Uncensored-IQ2_XS", "AD-Uncensored-IQ3_S", "AD-Uncensored-IQ4_XS", "AD-Uncensored-Q4_K_M", "AD-Uncensored-Q5_K_M", "AD-Uncensored-Q6_K", "AD-Uncensored-Q8_0",
-               "GSQ-RCO-Q4_K_S-abliterated")      # Unsloth's seven quants, then ISTA-DASLab's four Dec-7 GSQ-RCO GGUFs, then SC117's two abliterated ones (ABL_BUILDS), UkisAI's four Swift builds (UKIS_BUILDS), ISTA-DASLab's four K-quant builds (KQ_BUILDS), AtomicChat's eight uncensored builds (ATOMIC_BUILDS), and Abiray's uncensored Q4_K_S (ABIRAY_BUILDS); the first is the default pick
+               "GSQ-RCO-Q4_K_S-abliterated",
+               "Agention-Gyro-M", "Agention-Gyro-M-fast", "Agention-Gyro-L", "Agention-Gyro-L-fast")      # Unsloth's seven quants, then ISTA-DASLab's four Dec-7 GSQ-RCO GGUFs, then SC117's two abliterated ones (ABL_BUILDS), UkisAI's four Swift builds (UKIS_BUILDS), ISTA-DASLab's four K-quant builds (KQ_BUILDS), AtomicChat's eight uncensored builds (ATOMIC_BUILDS), Abiray's uncensored Q4_K_S (ABIRAY_BUILDS), and Agention's four Gyro trellis builds (GYRO_BUILDS); the first is the default pick
 #: 0.1.76 (lane ISTA + Intel SYCL): ISTA-DASLab's Dec-7 GSQ-RCO GGUFs, appended after the six: their own repo (revision 57c1c9fe6aeb68330d48cbe970f17e514896ba88, the files with Qwen's new draft layer), the PLE table of Unsloth's Q8_0 shard (same bytes as ISTA's
 #: ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf), the updated Dec-7 MTP draft layer is block blk.40 inside the file.  Offered on NVIDIA, AMD and Intel Arc (SYCL) with an engine >= ENGINE_FEATURE_MIN["gsq_rco"].
 ATOMIC_BUILDS = tuple(g for g in GGUF_BUILDS if g.startswith("AD-Uncensored-"))
 #: Abiray's abliterated GSQ-RCO K-quant GGUFs (#10494, Abiray/Qwen4-35B-A3B-GSQ-RCO-Uncensored-abliterated-GGUF, Apache-2.0): ISTA's Q4_K_S 911-tensor layout with 78 middle-layer writers abliterated, Dec-7 blk.40 in-file, and Unsloth's Q8_0 PLE shard 2. Opt-in only.
 ABIRAY_BUILDS = ("GSQ-RCO-Q4_K_S-abliterated",)
+#: Agention's Gyro trellis GGUFs (agentionai/Qwen4-35B-A3B-Gyro-GGUF): TQ2_T / TQP6 / TQP7 Hadamard-rotated experts with blk.40 MTP in-file, Q8_0 PLE table, and zero-copy direct packing (no trunk40.gguf split copy needed).
+#: Prefixed with "Agention-" so build ids never collide with the Flash-Next "gyro-" family tag.
+GYRO_BUILDS = ("Agention-Gyro-M", "Agention-Gyro-M-fast", "Agention-Gyro-L", "Agention-Gyro-L-fast")
+GYRO_REPO = "agentionai/Qwen4-35B-A3B-Gyro-GGUF"
+GYRO_REVISION = "7daf302bfc4341d38de7fe7c797c3801a103ce98"
 GSQ_BUILDS = tuple(g for g in GGUF_BUILDS if "GSQ-RCO-" in g)                                  # the GSQ-RCO builds (ISTA's four, SC117's two abliterated, UkisAI's four Swift, ISTA's four K-quants, Abiray's uncensored Q4_K_S)
 #: SC117's abliterated GSQ-RCO GGUFs (SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF, Apache-2.0): ISTA's IQ3_XXS / IQ2_S shard 1 with 78 middle-layer writers (L8-L33) changed to lower refusals and every other
 #: tensor, the Dec-7 draft layer blk.40 included, byte-identical to ISTA's (same size, same layout: the trunk view, the in-file drafter and the PLE table are ISTA's).  Opt-in only: never recommended by the fit rule.
@@ -1890,6 +1907,35 @@ GGUF_QUANTS = {
                                    "ple_extra": ("BF16",), "ple_options": ("BF16",), "credit": "abliterated by Abiray from ISTA-DASLab GSQ-RCO Q4_K_S",
                                    "shard1": ("Qwen4-35B-A3B-Uncensored-GSQ-RCO-Q4_K_S-00001-of-00002.gguf", 21_058_601_312, "de83b22e482e4c86be8ced560180c8e177bca1e5a4c06b07ba148cc7d8d47c89"),
                                    "remote": "Qwen4-35B-A3B-Uncensored-GSQ-RCO-Q4_K_S-00001-of-00002.gguf"},
+    # Agention's Gyro trellis builds (GYRO_BUILDS): TQ2_T / TQP6 / TQP7 Hadamard-rotated experts + in-file blk.40 MTP + Q8_0 PLE table; zero-copy direct_pack (no trunk40.gguf duplication).
+    "Agention-Gyro-M": {"title": "Agention-Gyro-M (Agention Trellis GGUF)", "hint": "TQ2_T trellis experts + Q8_0 backbone (11.36 GiB), fits on 16 GB cards, with its own draft layer", "top1": None, "kl": None,
+               "vram_min_gib": 12.5, "extra_gb": 1.5, "pack": 780_000_000, "ple": "Q8_0", "bpw": 2.40,
+               "repo": GYRO_REPO, "revision": GYRO_REVISION, "mtp_in_file": True, "mtp_bytes": 555 * 2 ** 20,
+               "direct_pack": True, "split_args": [], "backends": ("cuda", "hip", "sycl", "metal"), "ple_extra": ("BF16",),
+               "credit": "quantized with Gyro trellis + Hadamard rotation by Agention",
+               "shard1": ("Qwen4-35B-A3B-Gyro-M-noPLE.gguf", 12_194_528_352, "797491ab0590d1dceb95b6000956de51564a3c755fffd1bbfe9e4a3962efedfd"),
+               "remote": "Qwen4-35B-A3B-Gyro-M-noPLE.gguf"},
+    "Agention-Gyro-M-fast": {"title": "Agention-Gyro-M-fast (Agention Trellis GGUF)", "hint": "TQ2_T trellis experts + closed-loop fast backbone (10.64 GiB), fastest 16 GB build, with its own draft layer", "top1": None, "kl": None,
+                    "vram_min_gib": 12.0, "extra_gb": 1.5, "pack": 780_000_000, "ple": "Q8_0", "bpw": 2.25,
+                    "repo": GYRO_REPO, "revision": GYRO_REVISION, "mtp_in_file": True, "mtp_bytes": 555 * 2 ** 20,
+                    "direct_pack": True, "split_args": [], "backends": ("cuda", "hip", "sycl", "metal"), "ple_extra": ("BF16",),
+                    "credit": "quantized with Gyro trellis + closed-loop backbone by Agention",
+                    "shard1": ("Qwen4-35B-A3B-Gyro-M-fast-noPLE.gguf", 11_422_104_672, "006fd77c56cbfbcbbf437f88b8f1c8b22752dae14493c95418d362a181a8a8a4"),
+                    "remote": "Qwen4-35B-A3B-Gyro-M-fast-noPLE.gguf"},
+    "Agention-Gyro-L": {"title": "Agention-Gyro-L (Agention Trellis GGUF)", "hint": "TQP6/TQP7 trellis experts + Q8_0 backbone (15.73 GiB), higher quality for 24 GB cards, with its own draft layer", "top1": None, "kl": None,
+               "vram_min_gib": 17.0, "extra_gb": 1.5, "pack": 780_000_000, "ple": "Q8_0", "bpw": 3.35,
+               "repo": GYRO_REPO, "revision": GYRO_REVISION, "mtp_in_file": True, "mtp_bytes": 555 * 2 ** 20,
+               "direct_pack": True, "split_args": [], "backends": ("cuda", "hip", "sycl", "metal"), "ple_extra": ("BF16",),
+               "credit": "quantized with Gyro TQP6/TQP7 trellis + Hadamard rotation by Agention",
+               "shard1": ("Qwen4-35B-A3B-Gyro-L-noPLE.gguf", 16_892_148_832, "961fdafd975c5c71917687e5a2e42540d04c44c4888d968dfad70b434d1b8724"),
+               "remote": "Qwen4-35B-A3B-Gyro-L-noPLE.gguf"},
+    "Agention-Gyro-L-fast": {"title": "Agention-Gyro-L-fast (Agention Trellis GGUF)", "hint": "TQP6/TQP7 trellis experts + closed-loop fast backbone (15.01 GiB), fast 24 GB build, with its own draft layer", "top1": None, "kl": None,
+                    "vram_min_gib": 16.5, "extra_gb": 1.5, "pack": 780_000_000, "ple": "Q8_0", "bpw": 3.20,
+                    "repo": GYRO_REPO, "revision": GYRO_REVISION, "mtp_in_file": True, "mtp_bytes": 555 * 2 ** 20,
+                    "direct_pack": True, "split_args": [], "backends": ("cuda", "hip", "sycl", "metal"), "ple_extra": ("BF16",),
+                    "credit": "quantized with Gyro TQP6/TQP7 trellis + closed-loop backbone by Agention",
+                    "shard1": ("Qwen4-35B-A3B-Gyro-L-fast-noPLE.gguf", 16_119_725_152, "6e8686be9788dc389834053fcdc8ce2bcd6e641255d210cba9ebc8376c051bb1"),
+                    "remote": "Qwen4-35B-A3B-Gyro-L-fast-noPLE.gguf"},
 }
 #: the PLE tables an ISTA build also reads (row key "ple_extra"): name -> (bytes, sha256, the path in ISTA's repo).  The engine takes BF16 (engine/src/kernels/ngram.cpp kPleFormats); Strata never downloads it.
 GGUF_PLE_EXTRA = {"BF16": ("Qwen4-35B-A3B-ngram-BF16.gguf", 40_960_917_696, "7acac59cc1bc60d702b85cb99bee81f9912a011b91e6051f836af5d45f70ad49", "ngram/Qwen4-35B-A3B-ngram-BF16.gguf")}
@@ -2869,6 +2915,16 @@ def gguf_split_args(build=None) -> list[str]:
     return [str(a) for a in GGUF_QUANTS[_quant(build)].get("split_args") or []]
 
 
+def gguf_direct_pack(build=None) -> bool:
+    """True when `shard1` is packed and served directly by iq_pack.py and --native-dense-gguf without writing a duplicate trunk40.gguf (Agention Gyro builds)."""
+    return bool(GGUF_QUANTS[_quant(build)].get("direct_pack"))
+
+
+def is_gyro_build(build: str | None) -> bool:
+    """True when `build` names one of Agention's Qwen4 Gyro trellis GGUF builds."""
+    return build in GYRO_BUILDS
+
+
 def gguf_run_env(build=None) -> dict[str, str]:
     """The run config's "env" entries setup writes for this build ({} for every Unsloth build and every .strata build): the "run_env" of the GSQ-RCO-IQ2_S and GSQ-RCO-IQ3_S rows (STRATA_SPEC_COST=1, the engine's cost-aware MTP window: it only
     changes which drafts are attempted, every draft is verified; R9700 and RTX 5090 A/Bs of lane ISTA, texts byte-identical).  An unknown build is the default build's: nothing."""
@@ -2928,8 +2984,10 @@ def gguf_pack_name(build=None) -> str:
 
 
 def gguf_trunk_view(build=None) -> str:
-    """The prepared trunk view's file name: `trunk40.gguf` for the default build (what every earlier install wrote), `trunk40-<quant>.gguf` for another, so two quants share one folder."""
+    """The prepared trunk view's file name: `trunk40.gguf` for the default build (what every earlier install wrote), `trunk40-<quant>.gguf` for another, or `shard1` itself for direct_pack builds."""
     q = _quant(build)
+    if GGUF_QUANTS[q].get("direct_pack"):
+        return GGUF_QUANTS[q]["shard1"][0]
     return GGUF_TRUNK_VIEW if q == GGUF_BUILD else GGUF_TRUNK_VIEW.replace(".gguf", "-" + q + ".gguf")
 
 
@@ -2939,7 +2997,7 @@ def gguf_title(build=None) -> str:
 
 def gguf_about(build=None, backend=None) -> str:
     q = _quant(build)
-    if q in ATOMIC_BUILDS:
+    if q in ATOMIC_BUILDS or q in GYRO_BUILDS:
         return BUILD_ABOUT[q]
     if q in ABL_BUILDS:
         return mac_draft_words(f"SC117's abliterated (uncensored) {q[:-len('-abliterated')].replace('GSQ-RCO-', 'GSQ-RCO ')} GGUF of the model, {GGUF_QUANTS[q]['credit']}, community-made (the same engine reads it, with the draft layer that is in the file); setup prepares it for the engine, which takes a few minutes", q, backend)

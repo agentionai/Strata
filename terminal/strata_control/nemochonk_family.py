@@ -101,11 +101,38 @@ GSQRCO_BUILD_ABOUT = {
     "GSQ-3.25": "high-precision GSQ-RCO 3.25-bit GGUF build (37.22 GiB): compact 2.56 GiB trunk + 1.50 GiB RAM embeddings + 33.16 GiB MoE; near-Ultra quality in a smaller GGUF footprint",
 }
 GSQRCO_VISION_GPU_MIN_GIB = 24.0    # compact ~2.5 GiB trunk saves ~2.5 GiB VRAM: Vision defaults CPU on <20-22 GB discrete cards and GPU on >=24 GB / UMA
-ALL_BUILDS = BUILDS + GSQRCO_BUILDS
-ALL_MODEL_FILES = {**MODEL_FILES, **GSQRCO_MODEL_FILES}
-ALL_FILES = {**FILES, **GSQRCO_FILES}
-ALL_BUILD_ABOUT = {**BUILD_ABOUT, **GSQRCO_BUILD_ABOUT}
+
+# ---- Agention Gyro trellis GGUF builds (unified ncx runtime: TQ2_T / TQK6 / TQK7 + prism.hadamard + closed-loop backbone) ----
+GYRO_RELEASED = True
+GYRO_SHOW_ENV = "STRATA_NEMOCHONK_GYRO_SHOW"
+GYRO_SOURCE_ENV = "STRATA_NEMOCHONK_GYRO_SOURCE"
+GYRO_HF_REPO = "agentionai/NemoChonk-Nano-95B-A7B-Preview-Gyro-GGUF"
+GYRO_HF_REVISION = "14f5e253b3d18fb6e4910a55d51ad00d29eab231"
+GYRO_BUILDS = ("Gyro-M-Fast", "Gyro-S")
+GYRO_MODEL_FILES = {
+    "Gyro-M-Fast": "NemoChonk-Nano-95B-A7B-Gyro-M-Fast.gguf",
+    "Gyro-S": "NemoChonk-Nano-95B-A7B-Gyro-S.gguf",
+}
+#: Verified Agention Gyro GGUF pins from GYRO_HF_REPO @ GYRO_HF_REVISION: filename -> (bytes, sha256)
+GYRO_FILES = {
+    "NemoChonk-Nano-95B-A7B-Gyro-M-Fast.gguf": (27_433_859_552, "9e396ca74550438af8dccd9d83a289069b014f4eb7f125ef23521a2ebc7f9e8c"),
+    "NemoChonk-Nano-95B-A7B-Gyro-S.gguf": (23_206_001_120, "74f5f6fdc824ec2a5b07feb4f29644374f7de3b992f9c103a8313f45d1cfbed1"),
+}
+#: Verified GGUF header memory breakdown (GiB): compact closed-loop Q4_K/Q5_K/Q6_K/Q8_0 trunk in VRAM, Q6_K embd in RAM, trellis MoE experts
+GYRO_LAYOUT = {
+    "Gyro-M-Fast": {"trunk_gib": 2.60, "embd_ram_gib": 0.62, "experts_gib": 22.31},
+    "Gyro-S": {"trunk_gib": 2.60, "embd_ram_gib": 0.62, "experts_gib": 18.39},
+}
+GYRO_BUILD_ABOUT = {
+    "Gyro-M-Fast": "Agention Gyro-M-Fast trellis GGUF (25.55 GiB): TQ2_T Hadamard-rotated experts + closed-loop fast backbone (2.60 GiB trunk + 0.62 GiB RAM embd + 22.31 GiB MoE); fits 100% in VRAM on 32 GB cards",
+    "Gyro-S": "Agention Gyro-S ultra-compact trellis GGUF (21.61 GiB): TQK6/TQK7 Hadamard-rotated experts + closed-loop fast backbone (2.60 GiB trunk + 0.62 GiB RAM embd + 18.39 GiB MoE); fits nearly 100% in VRAM on 24 GB cards",
+}
+ALL_BUILDS = BUILDS + GSQRCO_BUILDS + GYRO_BUILDS
+ALL_MODEL_FILES = {**MODEL_FILES, **GSQRCO_MODEL_FILES, **GYRO_MODEL_FILES}
+ALL_FILES = {**FILES, **GSQRCO_FILES, **GYRO_FILES}
+ALL_BUILD_ABOUT = {**BUILD_ABOUT, **GSQRCO_BUILD_ABOUT, **GYRO_BUILD_ABOUT}
 BUILD_ABOUT.update(GSQRCO_BUILD_ABOUT)
+BUILD_ABOUT.update(GYRO_BUILD_ABOUT)
 LICENSE_NOTE = "Mistral 5 Ecosystem Open-Weight License (the model card of mistralai/NemoChonk-Nano-95B-A7B-Preview)"
 
 # ---- the model's own numbers ----
@@ -552,6 +579,11 @@ def is_gsqrco_build(build: str | None) -> bool:
     return build in GSQRCO_BUILDS
 
 
+def is_gyro_build(build: str | None) -> bool:
+    """True when `build` names one of Agention's Gyro trellis GGUF builds (Gyro-M-Fast, Gyro-S)."""
+    return build in GYRO_BUILDS
+
+
 def is_gsqrco_path(path) -> bool:
     """True when `path` names one of the GSQ-RCO GGUF builds that run on the unified `ncx` runtime."""
     name = _base(path)
@@ -562,9 +594,19 @@ def is_gsqrco_path(path) -> bool:
     return name.startswith("nemochonk") and "gsq-rco" in name
 
 
+def is_gyro_path(path) -> bool:
+    """True when `path` names one of Agention's NemoChonk Gyro trellis GGUF builds that run on the unified `ncx` runtime."""
+    name = _base(path)
+    if not name.endswith(".gguf") or name.startswith(("mtp-", "mmproj-")):
+        return False
+    if name in {f.lower() for f in GYRO_MODEL_FILES.values()}:
+        return True
+    return ("nemochonk" in name or "nano-95b" in name) and "gyro-" in name
+
+
 def is_ncx_model_path(path) -> bool:
-    """True for any NemoChonk model loaded by the unified `ncx` / `strata-nemochonk` pack runtime: `.strata` packs (excluding DMTP5/Vision companions) or GSQ-RCO `.gguf` builds."""
-    return (is_nemochonk_model_path(path) and not is_companion_path(path)) or is_gsqrco_path(path)
+    """True for any NemoChonk model loaded by the unified `ncx` / `strata-nemochonk` pack runtime: `.strata` packs (excluding DMTP5/Vision companions), GSQ-RCO `.gguf` builds, or Gyro trellis `.gguf` builds."""
+    return (is_nemochonk_model_path(path) and not is_companion_path(path)) or is_gsqrco_path(path) or is_gyro_path(path)
 
 
 def build_file(build: str = DEFAULT_BUILD) -> str:
@@ -794,13 +836,80 @@ def gsqrco_shown(env: dict | None = None, cfg: dict | None = None, folder: str |
     return bool(folder and local_gsqrco_files(folder))
 
 
+def local_gyro_files(folder: str | os.PathLike) -> dict[str, Path]:
+    """The Gyro trellis GGUF files already in `folder` matching their verified byte sizes."""
+    found: dict[str, Path] = {}
+    base = Path(folder)
+    for name, (size, _sha) in GYRO_FILES.items():
+        p = base / name
+        try:
+            if p.is_file() and p.stat().st_size == size:
+                found[name] = p
+        except OSError:
+            continue
+    return found
+
+
+def gyro_released(shipped: Path | None = None) -> bool:
+    """Is the Agention Gyro GGUF set published: True when GYRO_RELEASED is True or data/nemochonk-sources.json has `"gyro_released": true`."""
+    try:
+        data = json.loads((shipped or SOURCES_FILE).read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "gyro_released" in data:
+            return data.get("gyro_released") is True
+    except (OSError, ValueError):
+        pass
+    return bool(shipped is None and GYRO_RELEASED)
+
+
+def gyro_sources(env: dict | None = None, cfg: dict | None = None, shipped: Path | None = None) -> list[dict]:
+    """Download sources for Agention Gyro GGUF builds: config's `nemochonk_gyro_source`, env STRATA_NEMOCHONK_GYRO_SOURCE,
+    then data/nemochonk-sources.json `gyro_sources` when `gyro_released` is true."""
+    env = os.environ if env is None else env
+    out: list[dict] = []
+    out += _normalise((cfg or {}).get("nemochonk_gyro_source"))
+    if env.get(GYRO_SOURCE_ENV):
+        out += _normalise(env[GYRO_SOURCE_ENV])
+    if gyro_released(shipped):
+        try:
+            data = json.loads((shipped or SOURCES_FILE).read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("gyro_released") is True:
+                out += _normalise(data.get("gyro_sources"))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def gyro_shown(env: dict | None = None, cfg: dict | None = None, folder: str | os.PathLike | None = None, shipped: Path | None = None) -> bool:
+    """Should the Gyro GGUF builds be offered: released, custom source, STRATA_NEMOCHONK_GYRO_SHOW=1, or a local Gyro GGUF file in `folder`."""
+    env = os.environ if env is None else env
+    show_val = str(env.get(GYRO_SHOW_ENV) or "").strip()
+    if show_val == "0":
+        return False
+    if gyro_released(shipped) or gyro_sources(env, cfg, shipped) or show_val not in ("", "0"):
+        return True
+    return bool(folder and local_gyro_files(folder))
+
+
 def offered_builds(env: dict | None = None, cfg: dict | None = None, folder: str | os.PathLike | None = None, shipped: Path | None = None) -> tuple[str, ...]:
-    """The builds offered right now: Ultra + Compact, plus GSQ-2.75 / GSQ-3.0 / GSQ-3.25 when `gsqrco_shown` is true."""
-    return ALL_BUILDS if gsqrco_shown(env, cfg, folder, shipped) else BUILDS
+    """The builds offered right now: Ultra + Compact, plus GSQ-RCO when `gsqrco_shown`, plus Gyro when `gyro_shown`."""
+    out = BUILDS
+    if gsqrco_shown(env, cfg, folder, shipped):
+        out = out + GSQRCO_BUILDS
+    if gyro_shown(env, cfg, folder, shipped):
+        out = out + GYRO_BUILDS
+    return out
 
 
 def sources_for_file(name: str, env: dict | None = None, cfg: dict | None = None, shipped: Path | None = None) -> list[dict]:
-    """The download sources for a single file: GSQ-RCO GGUF files use `gsqrco_sources` (plus any custom `nemochonk_source` override); .strata packs and tokenizer files use `sources`."""
+    """The download sources for a single file: Gyro GGUF files use `gyro_sources`, GSQ-RCO GGUF files use `gsqrco_sources`, .strata packs and tokenizer files use `sources`."""
+    if name in GYRO_FILES or is_gyro_path(name):
+        env_map = os.environ if env is None else env
+        out = gyro_sources(env_map, cfg, shipped)
+        if not out:
+            out += _normalise((cfg or {}).get("nemochonk_source"))
+            if env_map.get(SOURCE_ENV):
+                out += _normalise(env_map[SOURCE_ENV])
+        return out
     if name in GSQRCO_FILES or is_gsqrco_path(name):
         env_map = os.environ if env is None else env
         out = gsqrco_sources(env_map, cfg, shipped)
@@ -898,7 +1007,7 @@ def community_size(path) -> str | None:
     if not name.lower().endswith(".gguf"):
         return None
     gsq = build_of_file(p)
-    if gsq in GSQRCO_BUILDS:
+    if gsq in GSQRCO_BUILDS or gsq in GYRO_BUILDS:
         return gsq
     up = name.upper()
     m = re.search(r"(UD-(?:IQ\d|Q\d_K)_[A-Z]+|MXFP4_MOE|IQ\d_[A-Z]+|Q\d_K_[MSL]|Q\d_\d|BF16)", up)
@@ -914,7 +1023,7 @@ def local_model_in(folder, build: str | None = None) -> Path | None:
                 return d
             return None
         packs = [q for q in sorted(d.glob("*.strata")) if is_nemochonk_model_path(q) and not is_companion_path(q)]
-        gsqs = [q for q in sorted(d.glob("*.gguf")) if is_gsqrco_path(q)]
+        gsqs = [q for q in sorted(d.glob("*.gguf")) if is_gsqrco_path(q) or is_gyro_path(q)]
         ncx_models = packs + gsqs
         if build:
             matched = [q for q in ncx_models if build_of_file(q) == build]
@@ -988,7 +1097,7 @@ def build_run_config(
     from strata_control import nemochonk_fit
     p = Path(model_path)
     if is_ncx_model_path(p):
-        build = build_of_file(p) or ("GSQ-3.0" if is_gsqrco_path(p) else DEFAULT_BUILD)
+        build = build_of_file(p) or ("Gyro-M-Fast" if is_gyro_path(p) else "GSQ-3.0" if is_gsqrco_path(p) else DEFAULT_BUILD)
         dm = companion_of(p, DMTP5_FILE) if mtp else None
         vis = companion_of(p, VISION_FILE)
         plan = nemochonk_fit.launch_plan(build, gpus, ram_gb, ctx=ctx, dmtp5=("on" if mtp else "off"), dmtp5_path=str(mtp_gguf or dm) if (mtp_gguf or dm) else None,

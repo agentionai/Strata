@@ -56,12 +56,12 @@ def engine(version):
 
 class Rows(unittest.TestCase):
     def test_the_builds_are_appended_after_the_six_and_nothing_before_them_moved(self):
-        self.assertEqual(F.GGUF_BUILDS, UD + GSQ + ABL + UKIS + KQ + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS)
+        self.assertEqual(F.GGUF_BUILDS, UD + GSQ + ABL + UKIS + KQ + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS + F.GYRO_BUILDS)
         self.assertEqual(F.GSQ_BUILDS, GSQ + ABL + UKIS + KQ + F.ABIRAY_BUILDS)
         self.assertEqual(F.UKIS_BUILDS, UKIS)
         self.assertEqual(F.ABL_BUILDS, ABL)
         self.assertEqual((F.GGUF_BUILD, F.DEFAULT_BUILD), ("UD-Q4_K_XL", "Compact"))
-        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD + GSQ + ABL + UKIS + KQ + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS)
+        self.assertEqual(F.ALL_BUILDS, F.BUILDS + UD + GSQ + ABL + UKIS + KQ + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS + F.GYRO_BUILDS)
         self.assertEqual(qwen4_fit.GGUF_QUANT_NAMES, F.GGUF_BUILDS)
 
     def test_every_row_is_pinned(self):
@@ -163,8 +163,9 @@ class Offering(unittest.TestCase):
             with engine(version):
                 kq = F.KQ_BUILDS if version in (None, "0.2.0") else ()                     # the kquants (public) need engine 0.1.81
                 ab = F.ABIRAY_BUILDS if version in (None, "0.2.0") else ()                 # Abiray Q4_K_S needs engine 0.1.81 like KQ_BUILDS
+                gy = F.GYRO_BUILDS if version in (None, "0.2.0") else ()                   # Agention Gyro builds need engine 0.1.92
                 for be in ("cuda", "hip", None):
-                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + GSQ_OLD + ABL + UKIS_OLD + kq + (F.ATOMIC_BUILDS if be != "hip" else ()) + ab, (version, be))
+                    self.assertEqual(F.offered_builds(be), F.BUILDS + UD + GSQ_OLD + ABL + UKIS_OLD + kq + (F.ATOMIC_BUILDS if be != "hip" else ()) + ab + gy, (version, be))
                     self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ2_S", be))
 
     def test_the_released_engines_do_not_have_the_kernels_so_the_builds_are_hidden_and_the_rest_is_what_it_was(self):
@@ -184,7 +185,7 @@ class Offering(unittest.TestCase):
         with engine("0.1.74.1"):
             self.assertEqual(F.offered_builds("metal"), F.BUILDS + UD)
         with engine(None), mock.patch.object(F, "intel_card_archs", return_value=["bmg-g31"]):
-            self.assertEqual(F.offered_builds("sycl"), UD + GSQ + ABL + UKIS + F.KQ_BUILDS + F.ABIRAY_BUILDS + F.BUILDS)
+            self.assertEqual(F.offered_builds("sycl"), UD + GSQ + ABL + UKIS + F.KQ_BUILDS + F.ABIRAY_BUILDS + F.GYRO_BUILDS + F.BUILDS)
             self.assertIn("not offered on a Mac", F.gsq_hidden("GSQ-RCO-IQ2_S", "metal"))
             self.assertIsNone(F.gsq_hidden("GSQ-RCO-IQ3_XXS", "sycl"))
 
@@ -228,7 +229,8 @@ class Offering(unittest.TestCase):
                     old = app.strip().startswith(("0.2.29", "0.2.30"))          # the 0.2.29 and 0.2.30 apps' tables name neither UD-Q4_K_M nor the abliterated builds (0.2.31)
                     want_q2kxl = app == "" or not app.strip().startswith("0.2.29")   # Q2_K_XL is in the tables from 0.2.30, UD-Q4_K_M and abliterated/Swift builds only from 0.2.31
                     want_ab = app == "" or app.strip() == "0.3.0"                    # Abiray Q4_K_S is in the app tables from 0.2.37
-                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + (UD_029 if old else UD) + tuple(b for b in GSQ_OLD if want_q2kxl or b != "GSQ-RCO-Q2_K_XL") + (() if old else ABL + UKIS_OLD + F.KQ_BUILDS) + (F.ABIRAY_BUILDS if want_ab else ()), app)    # the kquants need app 0.2.32
+                    want_gy = app == "" or app.strip() == "0.3.0"                    # Agention Gyro builds are in the app tables from 0.2.40
+                    self.assertEqual(F.offered_builds("hip"), F.BUILDS + (UD_029 if old else UD) + tuple(b for b in GSQ_OLD if want_q2kxl or b != "GSQ-RCO-Q2_K_XL") + (() if old else ABL + UKIS_OLD + F.KQ_BUILDS) + (F.ABIRAY_BUILDS if want_ab else ()) + (F.GYRO_BUILDS if want_gy else ()), app)    # the kquants need app 0.2.32
             with mock.patch.dict("os.environ", {}):
                 os.environ.pop("STRATA_APP_VERSION", None)
                 self.assertIsNone(F.app_too_old("gsq_rco"))

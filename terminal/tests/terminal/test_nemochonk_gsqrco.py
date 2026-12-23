@@ -41,7 +41,7 @@ class MetadataAndReleaseGate(unittest.TestCase):
     def test_verified_gguf_header_metadata_and_sizes(self):
         self.assertEqual(F.GSQRCO_BUILDS, ("GSQ-2.75", "GSQ-3.0", "GSQ-3.25"))
         self.assertEqual(F.BUILDS, ("Ultra", "Compact"))
-        self.assertEqual(F.ALL_BUILDS, ("Ultra", "Compact", "GSQ-2.75", "GSQ-3.0", "GSQ-3.25"))
+        self.assertEqual(F.ALL_BUILDS, ("Ultra", "Compact", "GSQ-2.75", "GSQ-3.0", "GSQ-3.25", *F.GYRO_BUILDS))
         for build, (fname, size_b, gib, trunk, embd, moe) in EXPECTED_META.items():
             self.assertTrue(F.is_gsqrco_build(build))
             self.assertEqual(F.build_file(build), fname)
@@ -68,7 +68,7 @@ class MetadataAndReleaseGate(unittest.TestCase):
         self.assertFalse(F.gsqrco_released())
         self.assertEqual(F.gsqrco_sources(env={}), [])
         self.assertFalse(F.gsqrco_shown(env={}))
-        self.assertEqual(F.offered_builds(env={}), ("Ultra", "Compact"))
+        self.assertEqual(F.offered_builds(env={}), ("Ultra", "Compact", *F.GYRO_BUILDS))
 
         # STRATA_NEMOCHONK_GSQRCO_SHOW=1 exposes the builds
         self.assertTrue(F.gsqrco_shown(env={F.GSQRCO_SHOW_ENV: "1"}))
@@ -99,7 +99,7 @@ class MetadataAndReleaseGate(unittest.TestCase):
             pub_srcs = F.gsqrco_sources(env={}, shipped=p)
             self.assertEqual(len(pub_srcs), 1)
             self.assertEqual(pub_srcs[0]["site"], "huggingface.co")
-            self.assertEqual(F.offered_builds(env={}, shipped=p), F.ALL_BUILDS)
+            self.assertEqual(F.offered_builds(env={}, shipped=p), F.BUILDS + F.GSQRCO_BUILDS)
 
     def test_local_gsqrco_file_on_disk_offers_and_disambiguates(self):
         with tempfile.TemporaryDirectory() as td:

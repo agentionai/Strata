@@ -7,5 +7,9 @@
   {"kind": "http", "site": "modelscope.ai", "base": "https://www.modelscope.ai/models/strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata/resolve/master"}
  ],
  "gsqrco_released": false,
- "gsqrco_sources": []
+ "gsqrco_sources": [],
+ "gyro_released": true,
+ "gyro_sources": [
+  {"kind": "http", "site": "huggingface.co", "base": "https://huggingface.co/agentionai/NemoChonk-Nano-95B-A7B-Preview-Gyro-GGUF/resolve/14f5e253b3d18fb6e4910a55d51ad00d29eab231"}
+ ]
 }

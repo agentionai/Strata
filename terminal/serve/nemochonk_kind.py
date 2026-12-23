@@ -45,8 +45,10 @@ END_TEXTS = ("</s>",)
 MODEL_IDS = (
     "nemochonk", "nemochonk-ultra", "nemochonk-compact",
     "nemochonk-gsq-2.75", "nemochonk-gsq-3.0", "nemochonk-gsq-3.25",
+    "nemochonk-gyro-m-fast", "nemochonk-gyro-s",
     "nemochonk-nano-95b-a7b", "nemochonk-nano-95b-a7b-ultra", "nemochonk-nano-95b-a7b-compact",
     "nemochonk-nano-95b-a7b-gsq-rco-2.75", "nemochonk-nano-95b-a7b-gsq-rco-3.0", "nemochonk-nano-95b-a7b-gsq-rco-3.25",
+    "nemochonk-nano-95b-a7b-gyro-m-fast", "nemochonk-nano-95b-a7b-gyro-s",
     "nemochonk-nano-95b-a7b-preview",
 )
 #: what the engine refuses to do for a request, with the reason a client reads (400 before anything is sent).  min_p is NOT here: the card's own sampling uses it.
@@ -171,8 +173,8 @@ def _vision_device_cfg(cfg: dict) -> str:
 
 
 def _is_ncx_model(model: str) -> bool:
-    """True when `model` runs on the unified `ncx` pack runtime (`.strata` packs or GSQ-RCO `.gguf` builds); False for legacy community GGUF / safetensors."""
-    return model.lower().endswith(".strata") or nemochonk_family.is_gsqrco_path(model)
+    """True when `model` runs on the unified `ncx` pack runtime (`.strata` packs, GSQ-RCO `.gguf` builds, or Gyro `.gguf` builds); False for legacy community GGUF / safetensors."""
+    return model.lower().endswith(".strata") or nemochonk_family.is_gsqrco_path(model) or nemochonk_family.is_gyro_path(model)
 
 
 def _pack_keys(args: list[str], cfg: dict, mine: list[str]) -> list[str]:

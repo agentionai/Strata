@@ -38,7 +38,7 @@ def engine(version):
 class Rows(unittest.TestCase):
     def test_the_four_follow_ukis_and_are_gsq_rco_builds(self):
         self.assertEqual(F.KQ_BUILDS, KQ)
-        self.assertEqual(F.GGUF_BUILDS[-13:], KQ + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS)
+        self.assertEqual(F.GGUF_BUILDS[-17:], KQ + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS + F.GYRO_BUILDS)
         self.assertEqual(F.GSQ_BUILDS[-5:], KQ + F.ABIRAY_BUILDS)
         self.assertEqual(qwen4_fit.GGUF_QUANT_NAMES, F.GGUF_BUILDS)
         for b in KQ:

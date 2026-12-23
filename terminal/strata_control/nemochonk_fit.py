@@ -298,31 +298,34 @@ def dmtp5_wanted_metal(choice) -> bool:
 
 # =========================================================================================================== our pack rules
 
+def _compact_layout(build: str | None) -> dict | None:
+    if not build:
+        return None
+    return F.GSQRCO_LAYOUT.get(build) or F.GYRO_LAYOUT.get(build)
+
+
 def trunk_gib(build: str | None = None) -> float:
-    """VRAM trunk footprint of a build: compact ~2.36–2.56 GiB for GSQ-RCO GGUF builds, 4.95 GiB for .strata packs."""
-    if build and build in F.GSQRCO_LAYOUT:
-        return float(F.GSQRCO_LAYOUT[build]["trunk_gib"])
-    return TRUNK_GIB
+    """VRAM trunk footprint of a build: compact ~2.36–2.60 GiB for GSQ-RCO / Gyro GGUF builds, 4.95 GiB for .strata packs."""
+    lay = _compact_layout(build)
+    return float(lay["trunk_gib"]) if lay else TRUNK_GIB
 
 
 def section2_gib(build: str | None = None) -> float:
-    """Section 2 lookahead head VRAM footprint: 0.0 for GSQ-RCO GGUF builds, 0.10 GiB for .strata packs."""
-    if build and build in F.GSQRCO_LAYOUT:
-        return 0.0
-    return SECTION2_GIB
+    """Section 2 lookahead head VRAM footprint: 0.0 for GSQ-RCO / Gyro GGUF builds, 0.10 GiB for .strata packs."""
+    return 0.0 if _compact_layout(build) else SECTION2_GIB
 
 
 def embd_ram_gib(build: str | None = None) -> float:
-    """Host-RAM token embedding table footprint: 1.50 GiB for GSQ-RCO GGUF builds (resident in RAM), 0.0 for .strata packs."""
-    if build and build in F.GSQRCO_LAYOUT:
-        return float(F.GSQRCO_LAYOUT[build]["embd_ram_gib"])
-    return 0.0
+    """Host-RAM token embedding table footprint: 1.50 GiB for GSQ-RCO, 0.62 GiB for Gyro, 0.0 for .strata packs."""
+    lay = _compact_layout(build)
+    return float(lay["embd_ram_gib"]) if lay else 0.0
 
 
 def experts_gib(build: str) -> float:
-    """The routed experts of a build (the pack less the trunk and Section 2, or the verified GSQ-RCO MoE size): 28 layers x 512 experts."""
-    if build in F.GSQRCO_LAYOUT:
-        return float(F.GSQRCO_LAYOUT[build]["experts_gib"])
+    """The routed experts of a build (the pack less the trunk and Section 2, or the verified GSQ-RCO / Gyro MoE size): 28 layers x 512 experts."""
+    lay = _compact_layout(build)
+    if lay:
+        return float(lay["experts_gib"])
     return max(0.0, F.ALL_FILES[F.build_file(build)][0] / GIB - TRUNK_GIB - SECTION2_GIB)
 
 
@@ -400,7 +403,7 @@ def vision_device(choice=None, vram_gib: float | None = None, unified: bool = Fa
         return word
     if unified:
         return "gpu"
-    min_gib = F.GSQRCO_VISION_GPU_MIN_GIB if F.is_gsqrco_build(build) else F.VISION_GPU_MIN_GIB
+    min_gib = F.GSQRCO_VISION_GPU_MIN_GIB if (F.is_gsqrco_build(build) or F.is_gyro_build(build)) else F.VISION_GPU_MIN_GIB
     return "gpu" if vram_gib and float(vram_gib) + VISION_SLACK_GIB >= min_gib else "cpu"
 
 
@@ -457,7 +460,7 @@ def plan(build: str, cards, ram_gib: float, *, ctx: int = F.DEFAULT_CONTEXT, slo
     warnings: list[str] = []
     experts = experts_gib(build)
     embd_ram = embd_ram_gib(build)
-    is_gsq = F.is_gsqrco_build(build)
+    is_gsq = F.is_gsqrco_build(build) or F.is_gyro_build(build)
     used_cards = pick_cards(cards, unified)
     profile = F.resource_profile(profile)
     keep = F.ram_reserve_gib(profile, ram, ram_reserve_gib)                  # the RAM the system keeps (the person's number, else 2 GiB, else a fifth of the RAM)

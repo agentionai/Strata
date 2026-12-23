@@ -83,7 +83,7 @@ class OfferedBuilds(unittest.TestCase):
 
     def test_intel_arc_offers_the_gguf_builds_first_then_the_tiers_and_opens_on_ud_q4_k_xl(self):
         # On the simulated B580, the .strata tiers follow the GGUF builds. UD-Q4_K_XL is still the recommendation.
-        UD = tuple(g for g in OFFERED_GGUF if g not in F.GSQ_BUILDS)
+        UD = tuple(g for g in OFFERED_GGUF if g not in F.GSQ_BUILDS and g not in F.GYRO_BUILDS)
         with mock.patch.object(F, "installed_engine_version", lambda components=None: None):
             self.assertEqual(F.offered_builds("sycl"), OFFERED_GGUF + tuple(F.BUILDS))
             self.assertEqual(F.default_build_for("sycl"), "UD-Q4_K_XL")
@@ -157,7 +157,7 @@ class OfferedBuilds(unittest.TestCase):
                     rows = [f for f in s.model_table(h) if f["family"] == F.FAMILY]
                 models = [size["model"] for f in rows for size in f["sizes"]]
                 self.assertTrue(models, app)
-                pool = F.GGUF_BUILDS if app is None else tuple(g for g in OFFERED_GGUF if g not in F.ABIRAY_BUILDS)
+                pool = F.GGUF_BUILDS if app is None else tuple(g for g in OFFERED_GGUF if g not in F.ABIRAY_BUILDS and g not in F.GYRO_BUILDS)
                 self.assertEqual(models, list(F.BUILDS) + [g for g in pool if g != "UkisAI-GSQ-RCO-Q2_K_XL" and (q2kxl or g != "GSQ-RCO-Q2_K_XL") and (gsq or g not in F.GSQ_BUILDS) and (q4km or g not in ("UD-Q4_K_M", *F.ABL_BUILDS, *F.UKIS_BUILDS)) and (kq or g not in F.KQ_BUILDS)], app)
 
 

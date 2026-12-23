@@ -16,7 +16,7 @@ from strata_control import qwen4_family as F, qwen4_fit  # noqa: E402
 
 TIERS = tuple(F.BUILDS)
 UD = tuple(g for g in F.GGUF_BUILDS if g.startswith("UD-"))
-ALL_GGUFS = tuple(g for g in F.GGUF_BUILDS if g not in F.KQ_BUILDS + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS)          # the GGUF rows before the kquants (these are offered from engine 0.1.81: ggufs_for)
+ALL_GGUFS = tuple(g for g in F.GGUF_BUILDS if g not in F.KQ_BUILDS + F.ATOMIC_BUILDS + F.ABIRAY_BUILDS + F.GYRO_BUILDS)          # the GGUF rows before the kquants (these are offered from engine 0.1.81: ggufs_for)
 FLAG = F.ENGINE_CAPABILITY_FLAGS["sycl_tiers"]
 
 
@@ -38,7 +38,7 @@ def tearDownModule():
 
 
 def ggufs_for(version):
-    kq = F.KQ_BUILDS + F.ABIRAY_BUILDS if version in ("0.2.0", None) else ()   # the kquants + Abiray Q4_K_S: from engine 0.1.81, or no engine yet (the install brings it)
+    kq = F.KQ_BUILDS + F.ABIRAY_BUILDS + F.GYRO_BUILDS if version in ("0.2.0", None) else ()   # the kquants + Abiray Q4_K_S + Gyro: from newer engines, or no engine yet (the install brings it)
     return ALL_GGUFS + kq if version in ("0.1.76", "0.2.0", None) else UD
 
 
