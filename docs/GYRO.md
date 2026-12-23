@@ -17,6 +17,48 @@ you care.
 
 ## Quick start
 
+### Qwen4-35B-A3B and NemoChonk-Nano-95B-A7B (agentionai/Strata fork)
+
+The `agentionai/Strata` fork adds direct Gyro trellis GGUF support for:
+
+- **Qwen4-35B-A3B** ([agentionai/Qwen4-35B-A3B-Gyro-GGUF](https://huggingface.co/agentionai/Qwen4-35B-A3B-Gyro-GGUF)):
+  `Agention-Gyro-M`, `Agention-Gyro-M-fast`, `Agention-Gyro-L`, `Agention-Gyro-L-fast`
+- **NemoChonk-Nano-95B-A7B-Preview** ([agentionai/NemoChonk-Nano-95B-A7B-Preview-Gyro-GGUF](https://huggingface.co/agentionai/NemoChonk-Nano-95B-A7B-Preview-Gyro-GGUF)):
+  `Gyro-M-Fast` (25.55 GiB), `Gyro-S` (21.61 GiB)
+
+Clone the release tag and build the engine (or drop in the prebuilt Linux CUDA/HIP binaries from [agentionai/Strata Releases](https://github.com/agentionai/Strata/releases)):
+
+```sh
+git clone --branch v0.2.40-gyro1 --depth 1 https://github.com/agentionai/Strata.git
+cd Strata
+
+# Qwen4-35B-A3B engine (`strata`, q4_lite geometry) — CUDA example:
+cmake -S engine -B build-q4 -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DSTRATA_ENABLE_CUDA=ON -DSTRATA_GEOMETRY=q4_lite -DCMAKE_CUDA_ARCHITECTURES=native
+cmake --build build-q4 --target strata -j
+
+# NemoChonk-Nano-95B-A7B engine (`ncx` / `strata-nemochonk`) — CUDA example:
+cmake -S engine/src/nemochonk -B build-ncx -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CUDA_ARCHITECTURES=native
+cmake --build build-ncx --target ncx -j
+
+# AMD HIP builds:
+#   Qwen4:     cmake -S engine -B build-q4-hip -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_HIP=ON -DSTRATA_GEOMETRY=q4_lite -DCMAKE_HIP_ARCHITECTURES=gfx1151
+#   NemoChonk: cmake -S engine/src/nemochonk/hip -B build-ncx-hip -G Ninja -DCMAKE_BUILD_TYPE=Release -DNC_HIP_ARCH=gfx1151
+```
+
+Launch with Strata CLI (or run the binaries directly against the downloaded `.gguf` files):
+
+```sh
+# Qwen4-35B-A3B Gyro (direct pack + run):
+./setup.sh --family qwen4 --model Agention-Gyro-M
+
+# NemoChonk-Nano-95B-A7B Gyro (direct GGUF):
+./build-ncx/ncx --model /path/to/Nano-95B-A7B-Gyro-M-v4-Fast.gguf --serve --ctx 32768
+```
+
+### Qwen3.8-Flash-Next (upstream Strata)
+
 ```sh
 strata launch --family gyro --model Gyro-S      # or Gyro-M
 ```

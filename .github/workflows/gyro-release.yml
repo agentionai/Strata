@@ -1,0 +1,295 @@
+name: Gyro Qwen4 + NemoChonk Build & Release
+
+on:
+  push:
+    branches:
+      - feat/gyro-qwen4-nemochonk
+      - main
+    tags:
+      - 'v*-gyro*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gyro-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 2G
+
+jobs:
+  checks:
+    name: Cleanroom & Gyro Python tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Cleanroom check (no ggml leakage)
+        run: python3 tools/check_no_ggml.py --sources
+      - name: Install Python test deps
+        run: python3 -m pip install -r terminal/requirements.txt pytest
+      - name: Run Qwen4 & NemoChonk Gyro catalog/pack tests
+        run: |
+          PYTHONPATH=terminal:engine/third_party/strata-gguf-py pytest -q \
+            terminal/tests/terminal/test_qwen4_gyro.py \
+            terminal/tests/terminal/test_nemochonk_gyro.py \
+            terminal/tests/terminal/test_qwen4_gsq_rco.py \
+            terminal/tests/terminal/test_qwen4_offered_builds.py \
+            terminal/tests/terminal/test_qwen4_kquants.py \
+            terminal/tests/terminal/test_nemochonk_gsqrco.py
+
+  cuda:
+    name: CUDA ${{ matrix.variant }} (Qwen4 + NemoChonk)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container: nvidia/cuda:${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: cuda13
+            image: 13.0.2-devel-ubuntu24.04
+            q4_archs: "75-real;86-real;89-real;120-real;120-virtual"
+            ncx_archs: "75;80;86;89;90;120a"
+            sm60: "OFF"
+          - variant: cuda12
+            image: 12.9.1-devel-ubuntu24.04
+            q4_archs: "61-real;70-real;75-real;86-real;89-real;89-virtual"
+            ncx_archs: "61;70;75;80;86;89"
+            sm60: "OFF"
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates cmake ninja-build ccache python3 patchelf
+          nvcc --version | tail -2
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: gyro-ccache-${{ matrix.variant }}-${{ hashFiles('engine/CMakeLists.txt', 'engine/src/nemochonk/**', 'engine/src/core/**', 'engine/src/kernels/cuda/**') }}
+          restore-keys: gyro-ccache-${{ matrix.variant }}-
+      - name: Build Qwen4 engine (strata, q4_lite)
+        run: |
+          cmake -G Ninja -S engine -B build-q4 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSTRATA_ENABLE_CUDA=ON \
+            -DSTRATA_BUILD_TESTS=OFF \
+            -DSTRATA_NATIVE_EXPERTS=ON \
+            -DSTRATA_PORTABLE=ON \
+            -DSTRATA_Q6K_EXPERTS=ON \
+            -DSTRATA_GEOMETRY=q4_lite \
+            -DSTRATA_EXPERIMENTAL_SM60=${{ matrix.sm60 }} \
+            "-DCMAKE_CUDA_ARCHITECTURES=${{ matrix.q4_archs }}" \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DCMAKE_SKIP_BUILD_RPATH=OFF \
+            '-DCMAKE_INSTALL_RPATH=$ORIGIN' \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+          cmake --build build-q4 --target strata -j "$(nproc)"
+          ls -lh build-q4/strata
+          ldd build-q4/strata || true
+      - name: Build NemoChonk engine (strata-nemochonk / ncx + CPU parity test)
+        run: |
+          cmake -G Ninja -S engine/src/nemochonk -B build-ncx \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DNCX_FLEET_RPATH=OFF \
+            "-DCMAKE_CUDA_ARCHITECTURES=${{ matrix.ncx_archs }}" \
+            -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DCMAKE_SKIP_BUILD_RPATH=OFF \
+            '-DCMAKE_INSTALL_RPATH=$ORIGIN' \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
+          cmake --build build-ncx --target ncx ncx_cpu_expert_test -j "$(nproc)"
+          ./build-ncx/ncx --version
+      - name: Stage release tarball
+        run: |
+          stage="strata-gyro-linux-x86_64-${{ matrix.variant }}"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp build-q4/strata "$stage/strata"
+          cp build-ncx/ncx "$stage/strata-nemochonk"
+          cp LICENSE "$stage/LICENSE"
+          python3 tools/packaging/collect_libs.py \
+            --binary "$stage/strata" \
+            --search /usr/local/cuda/lib64 \
+            --also 'libcublasLt.so*' \
+            --out "$stage"
+          python3 tools/packaging/collect_libs.py \
+            --binary "$stage/strata-nemochonk" \
+            --search /usr/local/cuda/lib64 \
+            --also 'libcublasLt.so*' \
+            --out "$stage"
+          for f in "$stage"/*.so "$stage"/*.so.*; do
+            [ -f "$f" ] && [ ! -L "$f" ] && patchelf --set-rpath '$ORIGIN' "$f" || true
+          done
+          cat > "$stage/BUILD.json" <<EOF
+          {
+            "backend": "cuda",
+            "variant": "${{ matrix.variant }}",
+            "q4_archs": "${{ matrix.q4_archs }}",
+            "nemochonk_archs": "${{ matrix.ncx_archs }}",
+            "commit": "${{ github.sha }}",
+            "ref": "${{ github.ref_name }}"
+          }
+          EOF
+          LD_LIBRARY_PATH="$stage" "$stage/strata-nemochonk" --version
+          LD_LIBRARY_PATH="$stage:/usr/local/cuda/lib64/stubs" "$stage/strata" --geometry || true
+          tar -czf "${stage}.tar.gz" "$stage"
+          ls -lh "${stage}.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: strata-gyro-linux-x86_64-${{ matrix.variant }}
+          path: strata-gyro-linux-x86_64-${{ matrix.variant }}.tar.gz
+          retention-days: 14
+      - name: Cache statistics
+        run: ccache -s | head -8
+
+  hip:
+    name: HIP ROCm 7.2 (Qwen4 + NemoChonk)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    container: rocm/dev-ubuntu-24.04:7.2.4-complete
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates cmake ninja-build ccache python3
+          /opt/rocm/llvm/bin/clang++ --version | head -1
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: gyro-ccache-hip72-${{ hashFiles('engine/CMakeLists.txt', 'engine/src/nemochonk/**', 'engine/src/core/**', 'engine/src/kernels/cuda/**') }}
+          restore-keys: gyro-ccache-hip72-
+      - name: Build Qwen4 engine (strata, q4_lite HIP)
+        run: |
+          cmake -G Ninja -S engine -B build-q4-hip \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSTRATA_ENABLE_HIP=ON \
+            -DSTRATA_ENABLE_CUDA=OFF \
+            -DSTRATA_BUILD_TESTS=OFF \
+            -DSTRATA_PORTABLE=ON \
+            -DSTRATA_GEOMETRY=q4_lite \
+            -DCMAKE_HIP_ARCHITECTURES="gfx1030;gfx1100;gfx1151;gfx1200;gfx1201" \
+            -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ \
+            -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm \
+            -DCMAKE_PREFIX_PATH=/opt/rocm \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_HIP_COMPILER_LAUNCHER=ccache
+          cmake --build build-q4-hip --target strata -j "$(nproc)"
+          LD_LIBRARY_PATH=/opt/rocm/lib ./build-q4-hip/strata --geometry || true
+      - name: Build NemoChonk engine (strata-nemochonk / ncx HIP)
+        run: |
+          export HIP_PLATFORM=amd ROCM_PATH=/opt/rocm HIP_PATH=/opt/rocm
+          cmake -G Ninja -S engine/src/nemochonk/hip -B build-ncx-hip \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=/opt/rocm/llvm/bin/clang \
+            -DCMAKE_CXX_COMPILER=/opt/rocm/llvm/bin/clang++ \
+            -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ \
+            -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm \
+            -DCMAKE_PREFIX_PATH=/opt/rocm \
+            -DNC_HIP_ARCH="gfx1030;gfx1100;gfx1151;gfx1200;gfx1201" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_HIP_COMPILER_LAUNCHER=ccache
+          cmake --build build-ncx-hip --target ncx ncx_cpu_expert_test -j "$(nproc)"
+          LD_LIBRARY_PATH=/opt/rocm/lib ./build-ncx-hip/strata-nemochonk --version || true
+      - name: Stage release tarball (links system ROCm 7)
+        run: |
+          stage="strata-gyro-linux-x86_64-hip-rocm7"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp build-q4-hip/strata "$stage/strata"
+          cp build-ncx-hip/strata-nemochonk "$stage/strata-nemochonk"
+          cp LICENSE "$stage/LICENSE"
+          cat > "$stage/BUILD.json" <<EOF
+          {
+            "backend": "hip",
+            "rocm": "7.2",
+            "archs": "gfx1030;gfx1100;gfx1151;gfx1200;gfx1201",
+            "note": "Dynamically linked against system ROCm 7 (/opt/rocm/lib or ROCM_PATH/lib).",
+            "commit": "${{ github.sha }}",
+            "ref": "${{ github.ref_name }}"
+          }
+          EOF
+          tar -czf "${stage}.tar.gz" "$stage"
+          ls -lh "${stage}.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: strata-gyro-linux-x86_64-hip-rocm7
+          path: strata-gyro-linux-x86_64-hip-rocm7.tar.gz
+          retention-days: 14
+      - name: Cache statistics
+        run: ccache -s | head -8
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [checks, cuda, hip]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Compute checksums and create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cat > RELEASE_NOTES.md <<'EOF'
+          ## Strata Gyro Release (`${{ github.ref_name }}`)
+
+          Rebased on upstream Strata **v0.2.40** with native **Agention Gyro** trellis GGUF support for **Qwen4-35B-A3B** and **NemoChonk-Nano-95B-A7B-Preview**.
+
+          ### What's included
+          - **Qwen4-35B-A3B Gyro (`agentionai/Qwen4-35B-A3B-Gyro-GGUF`)**:
+            - `Agention-Gyro-M`, `Agention-Gyro-M-fast`, `Agention-Gyro-L`, `Agention-Gyro-L-fast`
+            - Direct packing and loading of Gyro trellis (`TQ2_T`, `TQK6`, `TQK7`, `TQP5..7`) GGUFs with in-file MTP tail blocks skipped cleanly.
+          - **NemoChonk-Nano-95B-A7B-Preview Gyro (`agentionai/NemoChonk-Nano-95B-A7B-Preview-Gyro-GGUF`)**:
+            - `Gyro-M-Fast` (25.55 GiB) and `Gyro-S` (21.61 GiB)
+            - Native `TQ2_T`, `TQK6`, `TQK7`, `TQP5..7`, `Q5_K`, `Q6_K`, `MXFP4`, and `prism.hadamard` (`version=1`, `block_size=128`, explicit sign vectors) across HIP, CUDA, and CPU AVX2/AVX-512 expert pools.
+
+          ### Prebuilt Linux x86_64 engine tarballs
+          Each archive contains both `strata` (Qwen4 `q4_lite` geometry) and `strata-nemochonk` (`ncx` runtime):
+          - `strata-gyro-linux-x86_64-cuda13.tar.gz` — NVIDIA CUDA 13 (`sm_75/80/86/89/90/120`, bundled CUDA runtime/cuBLAS)
+          - `strata-gyro-linux-x86_64-cuda12.tar.gz` — NVIDIA CUDA 12 (`sm_61/70/75/80/86/89`, bundled CUDA runtime/cuBLAS)
+          - `strata-gyro-linux-x86_64-hip-rocm7.tar.gz` — AMD HIP ROCm 7.2 (`gfx1030/1100/1151/1200/1201`, links system ROCm 7)
+
+          ### Validation status
+          - **AMD HIP (`gfx1151` Strix Halo) & CPU**: End-to-end verified (exact token match against FP32 reference, CPU-vs-GPU parity `relL2 < 3e-7`).
+          - **NVIDIA CUDA 12 / 13**: Compile-verified in GitHub Actions; runtime feedback on NVIDIA GPUs is welcome via Issues!
+
+          See [`docs/GYRO.md`](https://github.com/agentionai/Strata/blob/${{ github.ref_name }}/docs/GYRO.md) for quick-start commands.
+          EOF
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" *.tar.gz SHA256SUMS.txt --clobber
+            gh release edit "${GITHUB_REF_NAME}" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "${GITHUB_REF_NAME}" *.tar.gz SHA256SUMS.txt \
+              --title "Strata Gyro ${GITHUB_REF_NAME}" \
+              --notes-file RELEASE_NOTES.md
+          fi
