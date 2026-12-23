@@ -363,14 +363,22 @@ __global__ void __launch_bounds__(256) k_expert_w1_i8w(
 // Grid: (4096 / 1024 = 4, np), Block: 256 (8 warps x 128 elements). Zero shared memory.
 __global__ void __launch_bounds__(256) k_expert_act_q8_hip(
     const ExpDesc* __restrict__ tab, const int* __restrict__ ids, const int* __restrict__ pl,
-    const float* __restrict__ h, float clamp_scale, int8_t* __restrict__ aq, float* __restrict__ asc) {
+    const float* __restrict__ h, float clamp_scale, int8_t* __restrict__ aq, float* __restrict__ asc,
+    const float* __restrict__ had_w2 = nullptr) {
     const int p = pl ? pl[blockIdx.y] : blockIdx.y;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int ch = blockIdx.x * 8 + warp;  // 0..31
-    const bool fw = (tab[ids[p]].flags & 2) != 0;
+    const uint16_t fl = tab[ids[p]].flags;
+    const bool fw = (fl & 2) != 0;
     const float4 hv = *reinterpret_cast<const float4*>(h + (size_t)p * 4096 + ch * 128 + lane * 4);
     float v[4] = {act_relu2(hv.x, clamp_scale), act_relu2(hv.y, clamp_scale), act_relu2(hv.z, clamp_scale), act_relu2(hv.w, clamp_scale)};
-    if (fw) warp_fwht128(v, lane);
+    if (fw) {
+        if ((fl & 8) && had_w2) {
+            const float4 sv = *reinterpret_cast<const float4*>(had_w2 + ch * 128 + lane * 4);
+            v[0] *= sv.x; v[1] *= sv.y; v[2] *= sv.z; v[3] *= sv.w;
+        }
+        warp_fwht128(v, lane);
+    }
     float sc;
     uint32_t wh, wl;
     sm86q::quant128<false>(v, sc, wh, wl);

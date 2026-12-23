@@ -11,7 +11,7 @@ struct ExpDesc {
     const uint8_t* base;  // device pointer to the expert slab (w1 at +0, w2 at +w2off)
     uint32_t w2off;
     uint8_t c1, c2;
-    uint16_t flags;       // bit0 w1 fwht128, bit1 w2 fwht128
+    uint16_t flags;       // bit0 w1 fwht128, bit1 w2 fwht128, bit2 w1 explicit prism signs, bit3 w2 explicit prism signs
 };
 
 struct ExpertScratch {
@@ -230,8 +230,9 @@ void launch_filter_logits(const float* logits, int vocab, const float* d_max_val
                           LogitCand* d_out, int max_out, cudaStream_t st,
                           int top_k = 0, uint32_t* d_hist = nullptr, float* d_cut = nullptr);
 
-// GSQ-RCO GGUF IQ* / Q4_K / Q8_0 / R4 kernels
+// GSQ-RCO / Gyro GGUF IQ* / Q4_K / Q5_K / Q6_K / Q8_0 / TQ* / TQP* / R4 kernels
 void set_gguf_iq_experts(bool on);
+void set_hadamard_signs(const float* d_w1_768, const float* d_w2_4096);
 #if defined(STRATA_USE_HIP)
 void set_gguf_iq_layer_codes(int c1, int c2);
 int hip_r4_code_for_iq(int code);

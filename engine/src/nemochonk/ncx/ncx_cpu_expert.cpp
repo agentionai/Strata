@@ -246,6 +246,12 @@ struct NcxCpuExpertPool::Impl {
     std::vector<int> mem, ustart, ulen;          // job indices in unit order; per unit: start in mem, size
     std::vector<std::pair<const uint8_t*, int>> sortbuf;
 
+    // Optional explicit prism.hadamard diagonal signs (+1/-1) for GGUF trellis experts
+    bool has_had_w1 = false;
+    bool has_had_w2 = false;
+    alignas(64) float had_w1[W1_COLS] = {};
+    alignas(64) float had_w2[W1_ROWS] = {};
+
     // item layout of the current batch: whole-unit items (many units) or row-split W1/W2 items (few units)
     bool whole = false;
     int m1 = 1, m2 = 1;          // FWHT blocks per W1 item, 16-row groups per W2 item
@@ -263,11 +269,16 @@ struct NcxCpuExpertPool::Impl {
             xs[m] = x1[(size_t)mj[m]];
             if (!xs[m]) {
                 std::memcpy(zl[m], jobs[mj[m]].z, sizeof(float) * W1_COLS);
+                if ((jobs[mj[m]].flags & 4u) && has_had_w1) {
+                    for (int c = 0; c < W1_COLS; ++c) zl[m][c] *= had_w1[c];
+                }
                 for (int c = 0; c < W1_COLS; c += 128) post(zl[m] + c, 2);
                 xs[m] = zl[m];
             }
         }
-        const int pmode = 1 | ((j0.flags & 2) ? 2 : 0);
+        const bool w2_rot = (j0.flags & 2u) != 0;
+        const bool w2_sgn = w2_rot && ((j0.flags & 8u) != 0) && has_had_w2;
+        const int pmode = 1 | (w2_rot ? 2 : 0);
         for (int bb = b; bb < b + nb; ++bb) {
             alignas(64) float h[UMAX][P1_BLK];
             if (M == 1) {
@@ -281,7 +292,14 @@ struct NcxCpuExpertPool::Impl {
             }
             for (int m = 0; m < M; ++m) {
                 float* hm = h[m];
-                post(hm, pmode);
+                if (w2_sgn) {
+                    post(hm, 1);
+                    const float* s = had_w2 + bb * P1_BLK;
+                    for (int k = 0; k < P1_BLK; ++k) hm[k] *= s[k];
+                    post(hm, 2);
+                } else {
+                    post(hm, pmode);
+                }
                 const size_t off = (size_t)mj[m] * W1_ROWS + (size_t)bb * P1_BLK;
                 std::memcpy(a_buf.data() + off, hm, sizeof(float) * P1_BLK);
                 if (use_q) q2.quant(hm, P1_BLK, off, s3perm);
@@ -438,6 +456,15 @@ bool NcxCpuExpertPool::set_int8(bool on) {
 bool NcxCpuExpertPool::int8() const { return p_->use_q; }
 void NcxCpuExpertPool::set_grouping(bool on) { p_->group = on; }
 
+void NcxCpuExpertPool::set_hadamard_signs(const float* w1_768, const float* w2_4096) {
+    Impl& I = *p_;
+    if (I.pending) I.finish();
+    I.has_had_w1 = (w1_768 != nullptr);
+    I.has_had_w2 = (w2_4096 != nullptr);
+    if (w1_768) std::memcpy(I.had_w1, w1_768, sizeof(I.had_w1));
+    if (w2_4096) std::memcpy(I.had_w2, w2_4096, sizeof(I.had_w2));
+}
+
 void NcxCpuExpertPool::submit(const NcxCpuExpertJob* jobs, int n) {
     Impl& I = *p_;
     if (I.pending) I.finish();
@@ -504,11 +531,14 @@ void NcxCpuExpertPool::submit(const NcxCpuExpertJob* jobs, int n) {
         // jobs sharing the same z (same token, adjacent in the list) share one transform
         const float* found = nullptr;
         for (int k = std::max(0, j - 16); k < j; ++k)
-            if (jobs[k].z == jb.z && (jobs[k].flags & 1)) { found = I.x1[(size_t)k]; break; }
+            if (jobs[k].z == jb.z && (jobs[k].flags & 5u) == (jb.flags & 5u)) { found = I.x1[(size_t)k]; break; }
         if (found) { I.x1[(size_t)j] = found; continue; }
         float* d = I.zh_buf.data() + zi * W1_COLS;
         ++zi;
         std::memcpy(d, jb.z, W1_COLS * sizeof(float));
+        if ((jb.flags & 4u) && I.has_had_w1) {
+            for (int c = 0; c < W1_COLS; ++c) d[c] *= I.had_w1[c];
+        }
         for (int b = 0; b < W1_COLS; b += 128) I.post(d + b, 2);
         I.x1[(size_t)j] = d;
     }

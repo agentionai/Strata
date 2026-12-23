@@ -3,6 +3,7 @@
 // through launch_expert_pairs (ncx_kernels.cu).
 //   ncx_cpu_expert_test <pack.strata> [--n-acc 60] [--n-bench 480] [--threads 1,8,16] [--iters 3] [--gpu] [--seed 1]
 #include "ncx_cpu_expert.hpp"
+#include "ncx_iq_codec.cuh"
 #include "ncx_kernels.hpp"
 #include "ncx_pack.hpp"
 
@@ -82,14 +83,24 @@ void fwht_d(double* s) {
     for (int i = 0; i < 128; ++i) s[i] /= std::sqrt(128.0);
 }
 
-void ref_expert(const uint8_t* slab, uint32_t w2off, int c1, int c2, int flags, const float* z, const uint8_t* e8p, double* y) {
+void ref_expert(const uint8_t* slab, uint32_t w2off, int c1, int c2, int flags, const float* z, const uint8_t* e8p,
+                const float* had_w1, const float* had_w2, double* y) {
     std::vector<double> x(L), h(I4);
     for (int i = 0; i < L; ++i) x[i] = z[i];
-    if (flags & 1) for (int b = 0; b < L; b += 128) fwht_d(x.data() + b);
+    if (flags & 1) {
+        if ((flags & 4) && had_w1) for (int i = 0; i < L; ++i) x[i] *= (double)had_w1[i];
+        for (int b = 0; b < L; b += 128) fwht_d(x.data() + b);
+    }
+    std::vector<float> xf(L);
+    for (int i = 0; i < L; ++i) xf[i] = (float)x[i];
     for (int r = 0; r < I4; ++r) {
         double acc = 0;
         if (c1 == 9) for (int c = 0; c < L; ++c) acc += mat_ref(9, slab, I4, L, r, c, e8p) * x[c];
-        else {
+        else if (ncx::is_gguf_iq_code(c1)) {
+            const int s = ncx::iq_sb_bytes(c1);
+            const uint8_t* rowp = slab + (size_t)r * (L / 256) * s;
+            for (int sb = 0; sb < L / 256; ++sb) acc += (double)ncx::iq_dot_sb_host(c1, rowp + (size_t)sb * s, xf.data() + sb * 256);
+        } else {
             const uint8_t* rowp = slab + (size_t)r * (L / 256) * sbb(c1);
             for (int s = 0; s < L / 256; ++s)
                 for (int t = 0; t < 256; ++t) acc += sb_ref(c1, rowp + (size_t)s * sbb(c1), t, e8p) * x[s * 256 + t];
@@ -97,12 +108,21 @@ void ref_expert(const uint8_t* slab, uint32_t w2off, int c1, int c2, int flags, 
         const double cl = 16.0 * std::tanh(acc / 16.0);
         h[r] = cl > 0 ? cl * cl : 0.0;
     }
-    if (flags & 2) for (int b = 0; b < I4; b += 128) fwht_d(h.data() + b);
+    if (flags & 2) {
+        if ((flags & 8) && had_w2) for (int i = 0; i < I4; ++i) h[i] *= (double)had_w2[i];
+        for (int b = 0; b < I4; b += 128) fwht_d(h.data() + b);
+    }
+    std::vector<float> hf(I4);
+    for (int i = 0; i < I4; ++i) hf[i] = (float)h[i];
     const uint8_t* w2 = slab + w2off;
     for (int r = 0; r < L; ++r) {
         double acc = 0;
         if (c2 == 9) for (int c = 0; c < I4; ++c) acc += mat_ref(9, w2, L, I4, r, c, e8p) * h[c];
-        else {
+        else if (ncx::is_gguf_iq_code(c2)) {
+            const int s = ncx::iq_sb_bytes(c2);
+            const uint8_t* rowp = w2 + (size_t)r * (I4 / 256) * s;
+            for (int sb = 0; sb < I4 / 256; ++sb) acc += (double)ncx::iq_dot_sb_host(c2, rowp + (size_t)sb * s, hf.data() + sb * 256);
+        } else {
             const uint8_t* rowp = w2 + (size_t)r * (I4 / 256) * sbb(c2);
             for (int s = 0; s < I4 / 256; ++s)
                 for (int t = 0; t < 256; ++t) acc += sb_ref(c2, rowp + (size_t)s * sbb(c2), t, e8p) * h[s * 256 + t];
@@ -181,7 +201,9 @@ int main(int argc, char** argv) {
     ncx::Pack pk;
     std::string err;
     if (!pk.open(path, err)) { std::fprintf(stderr, "open: %s\n", err.c_str()); return 1; }
-    if (!pk.have_e8p) { std::fprintf(stderr, "no e8p table\n"); return 1; }
+    if (!pk.have_e8p && !pk.is_gguf) { std::fprintf(stderr, "no e8p table\n"); return 1; }
+    const float* had_w1 = pk.had_signs_w1.empty() ? nullptr : pk.had_signs_w1.data();
+    const float* had_w2 = pk.had_signs_w2.empty() ? nullptr : pk.had_signs_w2.data();
     int e8max = 0;
     for (int i = 0; i < 2048; ++i) e8max = std::max(e8max, (int)pk.e8p[i]);
     std::printf("pack %s: %zu experts, e8p max magnitude %d\n", path.c_str(), pk.experts.size(), e8max);
@@ -226,7 +248,7 @@ int main(int argc, char** argv) {
         ptrs.clear();
         for (size_t id : ids) {
             const ncx::Expert& x = pk.experts[id];
-            if (!pk.pread_all(buf + o, x.off, x.bytes)) { std::fprintf(stderr, "pread failed\n"); std::exit(1); }
+            if (!pk.pread_expert(x, buf + o)) { std::fprintf(stderr, "pread failed\n"); std::exit(1); }
             ptrs.push_back(buf + o);
             o += (x.bytes + 63) & ~63ull;
         }
@@ -260,7 +282,7 @@ int main(int argc, char** argv) {
             th.emplace_back([&, t] {
                 for (int j = t; j < NA; j += nt) {
                     const ncx::Expert& x = pk.experts[acc_ids[(size_t)j]];
-                    ref_expert(acc_ptr[(size_t)j], x.w2off, x.c1, x.c2, eff_flags(x), zs.data() + (size_t)j * L, pk.e8p, yref.data() + (size_t)j * L);
+                    ref_expert(acc_ptr[(size_t)j], x.w2off, x.c1, x.c2, eff_flags(x), zs.data() + (size_t)j * L, pk.e8p, had_w1, had_w2, yref.data() + (size_t)j * L);
                 }
             });
         for (auto& t : th) t.join();
@@ -284,6 +306,7 @@ int main(int argc, char** argv) {
     std::string best_isa;
     {
         ncx::NcxCpuExpertPool pool(std::min(16, std::max(1, (int)std::thread::hardware_concurrency())), pk.e8p);
+        pool.set_hadamard_signs(had_w1, had_w2);
         std::printf("default ISA: %s\n", pool.isa());
         std::printf("\n== accuracy vs double reference (rel L2 = ||y-ref||/||ref|| pooled; max per expert) ==\n");
         std::printf("%-7s %-8s %4s %12s %12s %12s\n", "isa", "pair", "n", "max_abs", "relL2_pool", "relL2_max");
@@ -367,20 +390,28 @@ int main(int argc, char** argv) {
         std::vector<__nv_bfloat16> zb((size_t)NA * L);
         for (size_t i = 0; i < zb.size(); ++i) zb[i] = __float2bfloat16(zs[i]);
         ncx::ExpDesc* d_tab; int* d_ids; __nv_bfloat16* d_z; uint8_t* d_e8p;
+        float *d_had_w1 = nullptr, *d_had_w2 = nullptr;
         ncx::ExpertScratch sc;
         CK(cudaMalloc(&d_tab, tab.size() * sizeof(ncx::ExpDesc)));
         CK(cudaMalloc(&d_ids, ids.size() * 4));
         CK(cudaMalloc(&d_z, zb.size() * 2));
         CK(cudaMalloc(&d_e8p, 2048));
+        if (had_w1) { CK(cudaMalloc(&d_had_w1, L * 4)); CK(cudaMemcpy(d_had_w1, had_w1, L * 4, cudaMemcpyHostToDevice)); }
+        if (had_w2) { CK(cudaMalloc(&d_had_w2, I4 * 4)); CK(cudaMemcpy(d_had_w2, had_w2, I4 * 4, cudaMemcpyHostToDevice)); }
         CK(cudaMalloc(&sc.zp, (size_t)NA * L * 4));
         CK(cudaMalloc(&sc.zh, (size_t)NA * L * 4));
         CK(cudaMalloc(&sc.h, (size_t)NA * I4 * 4));
         CK(cudaMalloc(&sc.a, (size_t)NA * I4 * 4));
         CK(cudaMalloc(&sc.y, (size_t)NA * L * 4));
+        CK(cudaMalloc(&sc.aq, (size_t)NA * 8192));
+        CK(cudaMalloc(&sc.as, (size_t)NA * 32 * 4));
         CK(cudaMemcpy(d_tab, tab.data(), tab.size() * sizeof(ncx::ExpDesc), cudaMemcpyHostToDevice));
         CK(cudaMemcpy(d_ids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice));
         CK(cudaMemcpy(d_z, zb.data(), zb.size() * 2, cudaMemcpyHostToDevice));
         CK(cudaMemcpy(d_e8p, pk.e8p, 2048, cudaMemcpyHostToDevice));
+        ncx::set_gguf_iq_experts(pk.is_gguf);
+        ncx::set_hadamard_signs(d_had_w1, d_had_w2);
+        ncx::set_expert_rows(1);
         ncx::launch_expert_prep(d_z, NA, sc, 0);
         ncx::launch_expert_pairs(d_tab, d_ids, nullptr, NA, 1, 16.0f, d_e8p, sc, 0);
         CK(cudaDeviceSynchronize());
@@ -404,11 +435,13 @@ int main(int argc, char** argv) {
                         std::sqrt(kv.second.num / kv.second.den), c.maxabs, std::sqrt(c.num / c.den), c.maxrel_l2);
         }
         const double rlc = std::sqrt(ac.num / ac.den);
-        const bool ok = std::isfinite(rlc) && ac.maxrel_l2 < 1e-4;
+        const bool ok = std::isfinite(rlc) && ac.maxrel_l2 < (pk.is_gguf ? 2e-2 : 1e-4);
         std::printf("%-8s %12.4e %12.4e | %12.4e %12.4e %12.4e  %s\n", "ALL", ag.maxabs, std::sqrt(ag.num / ag.den), ac.maxabs, rlc, ac.maxrel_l2, ok ? "PASS" : "FAIL");
         if (!ok) ++fails;
         cudaFree(d_slabs); cudaFree(d_tab); cudaFree(d_ids); cudaFree(d_z); cudaFree(d_e8p);
-        cudaFree(sc.zp); cudaFree(sc.zh); cudaFree(sc.h); cudaFree(sc.a); cudaFree(sc.y);
+        if (d_had_w1) cudaFree(d_had_w1);
+        if (d_had_w2) cudaFree(d_had_w2);
+        cudaFree(sc.zp); cudaFree(sc.zh); cudaFree(sc.h); cudaFree(sc.a); cudaFree(sc.y); cudaFree(sc.aq); cudaFree(sc.as);
     }
 
     // ---- multi-token: 8 tokens through each of 6 experts (one per codec pair), jobs in token-major order ----
@@ -430,12 +463,13 @@ int main(int argc, char** argv) {
                 for (int q = t; q < NJ; q += std::min(16, NJ)) {
                     const int tok = q / NE, e = q % NE;
                     const ncx::Expert& x = pk.experts[acc_ids[(size_t)pick6[(size_t)e]]];
-                    ref_expert(acc_ptr[(size_t)pick6[(size_t)e]], x.w2off, x.c1, x.c2, eff_flags(x), zt.data() + (size_t)tok * L, pk.e8p, yr.data() + (size_t)q * L);
+                    ref_expert(acc_ptr[(size_t)pick6[(size_t)e]], x.w2off, x.c1, x.c2, eff_flags(x), zt.data() + (size_t)tok * L, pk.e8p, had_w1, had_w2, yr.data() + (size_t)q * L);
                 }
             });
         for (auto& t : th) t.join();
         std::printf("\n== multi-token grouping: %d experts x %d tokens (jobs token-major) ==\n", NE, MT);
         ncx::NcxCpuExpertPool pool(8, pk.e8p);
+        pool.set_hadamard_signs(had_w1, had_w2);
         for (const char* isa : {"avx512", "avx2", "avx1", "scalar"}) {
             for (int grp = 1; grp >= 0; --grp) {
                 if (!select_isa(pool, isa)) continue;
@@ -467,6 +501,7 @@ int main(int argc, char** argv) {
     std::printf("%-7s %3s %-10s %5s %10s %10s %10s\n", "isa", "thr", "mode", "n", "ms/run", "experts/s", "GiB/s");
     for (int T : thr) {
         ncx::NcxCpuExpertPool pool(T, pk.e8p);
+        pool.set_hadamard_signs(had_w1, had_w2);
         for (const char* isa : {"avx512q", "avx512", "avx2q", "avx2", "avx1"}) {
             if (!select_isa(pool, isa)) continue;
             // whole bench set in one run()

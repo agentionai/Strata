@@ -471,6 +471,17 @@ void dispatch_iq_m_avx512(int code, const uint8_t* base, int nsb, int r0, int nr
 void rows_dot_iq_avx512(int code, const uint8_t* base, int K, int r0, int nrows, const float* x, float* out) {
     const int nsb = K >> 8;
     if ((K & 255) != 0 || nsb <= 0 || nsb > 32) return;
+    if (code >= DC_Q5_K) {
+        const size_t sbb = static_cast<size_t>(iq_sb_bytes(code));
+        const size_t rowb = static_cast<size_t>(nsb) * sbb;
+        for (int i = 0; i < nrows; ++i) {
+            const uint8_t* rowp = base + static_cast<size_t>(r0 + i) * rowb;
+            float acc = 0.0f;
+            for (int s = 0; s < nsb; ++s) acc += iq_dot_sb_host(code, rowp + static_cast<size_t>(s) * sbb, x + s * 256);
+            out[i] = acc;
+        }
+        return;
+    }
     alignas(64) Q8KBlk qx[32];
     quantize_q8k_avx512(x, nsb, qx);
     const Q8KBlk* qp[1] = {qx};
@@ -481,6 +492,19 @@ void rows_dot_iq_avx512(int code, const uint8_t* base, int K, int r0, int nrows,
 void rows_dot_iq_m_avx512(int code, const uint8_t* base, int K, int r0, int nrows, const float* const* xs, int M, float* const* outs) {
     const int nsb = K >> 8;
     if ((K & 255) != 0 || nsb <= 0 || nsb > 32) return;
+    if (code >= DC_Q5_K) {
+        const size_t sbb = static_cast<size_t>(iq_sb_bytes(code));
+        const size_t rowb = static_cast<size_t>(nsb) * sbb;
+        for (int i = 0; i < nrows; ++i) {
+            const uint8_t* rowp = base + static_cast<size_t>(r0 + i) * rowb;
+            for (int m = 0; m < M; ++m) outs[m][i] = 0.0f;
+            for (int s = 0; s < nsb; ++s) {
+                const uint8_t* sb = rowp + static_cast<size_t>(s) * sbb;
+                for (int m = 0; m < M; ++m) outs[m][i] += iq_dot_sb_host(code, sb, xs[m] + s * 256);
+            }
+        }
+        return;
+    }
     for (int m0 = 0; m0 < M; m0 += 4) {
         const int mc = std::min(4, M - m0);
         alignas(64) Q8KBlk qx[4][32];

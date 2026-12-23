@@ -73,7 +73,10 @@ __global__ void __launch_bounds__(256) k_gemv_iq_q8(
     const int nb32 = K >> 5;
     constexpr int SBB = (CODE == DC_IQ1_M) ? 56 : (CODE == DC_IQ2_XXS) ? 66 : (CODE == DC_IQ2_XS) ? 74 :
                         (CODE == DC_IQ2_S) ? 82 : (CODE == DC_IQ3_XXS) ? 98 : (CODE == DC_IQ3_S) ? 110 :
-                        (CODE == DC_IQ4_XS) ? 136 : (CODE == DC_Q4_K) ? 144 : (CODE == DC_Q8_0) ? 272 : 144;
+                        (CODE == DC_IQ4_XS) ? 136 : (CODE == DC_Q4_K) ? 144 : (CODE == DC_Q5_K) ? 176 :
+                        (CODE == DC_Q6_K) ? 210 : (CODE == DC_Q8_0) ? 272 : (CODE == DC_GGUF_MXFP4) ? 136 :
+                        (CODE == DC_TQ2_T) ? 68 : (CODE == DC_TQK6) ? 52 : (CODE == DC_TQK7) ? 60 :
+                        (CODE == DC_TQP5) ? 84 : (CODE == DC_TQP6) ? 100 : (CODE == DC_TQP7) ? 116 : 144;
 
     __shared__ __align__(16) int8_t s_xq[MT][1024];
     __shared__ __align__(16) float2 s_xd[MT][32];
@@ -151,11 +154,14 @@ template <typename OutT>
 inline void dispatch_code(int code, const uint8_t* raw, const int8_t* xq, const float2* xd,
                           int M, int N, int K, int ld_y, int col_off, OutT* y, cudaStream_t st) {
     if constexpr (sizeof(OutT) == 4) {
-        // Float output is only used by lm_head (IQ4_XS / Q4_K / Q8_0, plus fallback to R4/IQ if ever needed)
+        // Float output is only used by lm_head (IQ4_XS / Q4_K / Q5_K / Q6_K / Q8_0, plus fallback to R4/IQ if ever needed)
         switch (code) {
             case DC_IQ4_XS:       dispatch_mt<DC_IQ4_XS, float>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_Q4_K:         dispatch_mt<DC_Q4_K, float>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_Q5_K:         dispatch_mt<DC_Q5_K, float>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_Q6_K:         dispatch_mt<DC_Q6_K, float>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_Q8_0:         dispatch_mt<DC_Q8_0, float>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_GGUF_MXFP4:   dispatch_mt<DC_GGUF_MXFP4, float>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_R4_IQ3S_32:   dispatch_mt<DC_R4_IQ3S_32, float>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_IQ3_S:        dispatch_mt<DC_IQ3_S, float>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             default: break;
@@ -171,7 +177,16 @@ inline void dispatch_code(int code, const uint8_t* raw, const int8_t* xq, const 
             case DC_IQ3_S:        dispatch_mt<DC_IQ3_S, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_IQ4_XS:       dispatch_mt<DC_IQ4_XS, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_Q4_K:         dispatch_mt<DC_Q4_K, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_Q5_K:         dispatch_mt<DC_Q5_K, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_Q6_K:         dispatch_mt<DC_Q6_K, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_Q8_0:         dispatch_mt<DC_Q8_0, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_GGUF_MXFP4:   dispatch_mt<DC_GGUF_MXFP4, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_TQ2_T:        dispatch_mt<DC_TQ2_T, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_TQK6:         dispatch_mt<DC_TQK6, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_TQK7:         dispatch_mt<DC_TQK7, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_TQP5:         dispatch_mt<DC_TQP5, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_TQP6:         dispatch_mt<DC_TQP6, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
+            case DC_TQP7:         dispatch_mt<DC_TQP7, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_R4_IQ3S_32:   dispatch_mt<DC_R4_IQ3S_32, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_R4_IQ3XXS_32: dispatch_mt<DC_R4_IQ3XXS_32, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;
             case DC_R4_IQ2_32:    dispatch_mt<DC_R4_IQ2_32, OutT>(raw, xq, xd, M, N, K, ld_y, col_off, y, st); break;

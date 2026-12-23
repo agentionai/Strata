@@ -53,6 +53,9 @@ public:
     // grouped and run through multi-RHS kernels that decode each weight once (default on; env NCX_CPU_GROUP=0 off).
     // Not used in int8 mode.
     void set_grouping(bool on);
+    // Optional explicit prism.hadamard diagonal signs (+1/-1) for GGUF trellis experts:
+    // applied before FWHT128 when job.flags bit 2 (w1, 768 floats) or bit 3 (w2, 4096 floats) is set.
+    void set_hadamard_signs(const float* w1_768, const float* w2_4096);
 
     struct Impl;
 private:

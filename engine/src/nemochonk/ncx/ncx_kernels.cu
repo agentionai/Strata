@@ -225,12 +225,63 @@ __global__ void k_decode_iq_mat(int code, const uint8_t* __restrict__ src, int n
             }
             break;
         }
+        case DC_Q5_K: {
+            const float d = iq_fp16(iq_rd16(sb));
+            const float dmin = iq_fp16(iq_rd16(sb + 2));
+            uint8_t sc = 0, mn = 0;
+            iq_k4_sc_min(ib, sb + 4, sc, mn);
+            const float dl = d * static_cast<float>(sc), ml = dmin * static_cast<float>(mn);
+            const uint8_t* qh = sb + 16 + l * 8;
+            const uint8_t* qs = sb + 48 + ((ib >> 1) << 5) + l * 8;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const uint32_t lo = (ib & 1) ? static_cast<uint32_t>(qs[k] >> 4) : static_cast<uint32_t>(qs[k] & 0x0Fu);
+                const uint32_t hi = ((static_cast<uint32_t>(qh[k]) >> ib) & 1u) << 4;
+                v[k] = fmaf(dl, static_cast<float>(lo | hi), -ml);
+            }
+            break;
+        }
+        case DC_Q6_K: {
+            const int h = lane >> 4;
+            const int q32 = (lane >> 2) & 3;
+            const int l32 = l * 8;
+            const uint8_t* ql = sb + (h << 6) + ((q32 & 1) << 5) + l32;
+            const uint8_t* qh = sb + 128 + (h << 5) + l32;
+            const float dl = iq_fp16(iq_rd16(sb + 208)) * static_cast<float>(static_cast<int8_t>(sb[192 + (lane >> 1)]));
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int lo = (q32 < 2) ? (ql[k] & 0x0F) : (ql[k] >> 4);
+                const int hi = (qh[k] >> (2 * q32)) & 3;
+                v[k] = dl * static_cast<float>((lo | (hi << 4)) - 32);
+            }
+            break;
+        }
         case DC_Q8_0: {
             const uint8_t* blk = sb + ib * 34;
             const float d = iq_fp16(iq_rd16(blk));
             const int8_t* qs = reinterpret_cast<const int8_t*>(blk + 2 + l * 8);
             #pragma unroll
             for (int k = 0; k < 8; ++k) v[k] = d * static_cast<float>(qs[k]);
+            break;
+        }
+        case DC_GGUF_MXFP4: {
+            static constexpr int8_t kMx2[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+            const uint8_t* blk = sb + ib * 17;
+            const float dl = iq_e8m0_half_f32(blk[0]);
+            const uint8_t* qs = blk + 1 + (l & 1) * 8;
+            const bool hi = (l >= 2);
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) v[k] = dl * static_cast<float>(kMx2[hi ? (qs[k] >> 4) : (qs[k] & 0x0Fu)]);
+            break;
+        }
+        case DC_TQ2_T:
+        case DC_TQK6:
+        case DC_TQK7:
+        case DC_TQP5:
+        case DC_TQP6:
+        case DC_TQP7: {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) v[k] = iq_sb_dec_dev(code, sb, lane * 8 + k);
             break;
         }
         default:
@@ -682,21 +733,35 @@ void launch_expert_prep(const __nv_bfloat16* z, int T, ExpertScratch& sc, cudaSt
 static int g_gguf_iq_experts = 0;
 void set_gguf_iq_experts(bool on) { g_gguf_iq_experts = on ? 1 : 0; }
 
+static const float* g_fp32_had_w1 = nullptr;
+static const float* g_fp32_had_w2 = nullptr;
+
 #if defined(STRATA_USE_HIP)
 #include "ncx_hip_iq_repack.cuh"
 #include "ncx_hip_iq.cuh"
 void set_gguf_iq_layer_codes(int c1, int c2) { hipiq::set_layer_codes(c1, c2); }
+void set_hadamard_signs(const float* d_w1_768, const float* d_w2_4096) {
+    g_fp32_had_w1 = d_w1_768;
+    g_fp32_had_w2 = d_w2_4096;
+    hipiq::set_hadamard_signs(d_w1_768, d_w2_4096);
+}
 int hip_r4_code_for_iq(int code) { return hipiq::r4_code_for_iq(code); }
 int launch_repack_iq_to_r4_hip(int src_code, const uint8_t* src, uint8_t* dst, int64_t total_blocks, cudaStream_t st) {
     return hipiq::launch_repack_iq_to_r4(src_code, src, dst, total_blocks, st);
 }
 #else
 #include "ncx_iq_experts.cuh"
+void set_hadamard_signs(const float* d_w1_768, const float* d_w2_4096) {
+    g_fp32_had_w1 = d_w1_768;
+    g_fp32_had_w2 = d_w2_4096;
+    iqexp::set_hadamard_signs(d_w1_768, d_w2_4096);
+}
 #endif
 
-// Dedicated cleanroom GSQ-RCO IQ* / Q4_K / Q8_0 FP32 fallback (used only when sc.aq == nullptr or NCX_IQ_FP32=1)
+// Dedicated cleanroom GSQ-RCO IQ* / Q4_K / Q8_0 / Trellis FP32 fallback (used only when sc.aq == nullptr or NCX_IQ_FP32=1)
 __global__ void k_expert_iq_w1(const ExpDesc* __restrict__ tab, const int* __restrict__ ids, const int* __restrict__ pl,
-                               const __nv_bfloat16* __restrict__ zb, int K10, float* __restrict__ h) {
+                               const __nv_bfloat16* __restrict__ zb, int K10, float* __restrict__ h,
+                               const float* __restrict__ had_w1) {
     constexpr int ROWS = 4096, COLS = 768;
     __shared__ __align__(16) float xs[COLS];
     const int p = pl ? pl[blockIdx.y] : blockIdx.y;
@@ -705,9 +770,18 @@ __global__ void k_expert_iq_w1(const ExpDesc* __restrict__ tab, const int* __res
     if (d.base == nullptr) return;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     if (warp < COLS / 128) {
-        const __nv_bfloat16* zr = zb + (size_t)t * COLS + warp * 128 + lane * 4;
-        *reinterpret_cast<float4*>(xs + warp * 128 + lane * 4) =
-            make_float4(__bfloat162float(zr[0]), __bfloat162float(zr[1]), __bfloat162float(zr[2]), __bfloat162float(zr[3]));
+        const int col0 = warp * 128 + lane * 4;
+        const __nv_bfloat16* zr = zb + (size_t)t * COLS + col0;
+        float v[4] = {__bfloat162float(zr[0]), __bfloat162float(zr[1]),
+                      __bfloat162float(zr[2]), __bfloat162float(zr[3])};
+        if (d.flags & 1u) {
+            if ((d.flags & 4u) && had_w1) {
+                const float4 sv = *reinterpret_cast<const float4*>(had_w1 + col0);
+                v[0] *= sv.x; v[1] *= sv.y; v[2] *= sv.z; v[3] *= sv.w;
+            }
+            warp_fwht128(v, lane);
+        }
+        *reinterpret_cast<float4*>(xs + col0) = make_float4(v[0], v[1], v[2], v[3]);
     }
     __syncthreads();
     const int r0 = (blockIdx.x * 8 + warp) * 2;
@@ -734,7 +808,8 @@ __global__ void k_expert_iq_w1(const ExpDesc* __restrict__ tab, const int* __res
 }
 
 __global__ void k_expert_iq_w2(const ExpDesc* __restrict__ tab, const int* __restrict__ ids, const int* __restrict__ pl,
-                               const float* __restrict__ hbuf, float clamp_scale, float* __restrict__ y) {
+                               const float* __restrict__ hbuf, float clamp_scale, float* __restrict__ y,
+                               const float* __restrict__ had_w2) {
     constexpr int ROWS = 768, COLS = 4096;
     extern __shared__ float xs[];  // 4096 floats
     const int p = pl ? pl[blockIdx.y] : blockIdx.y;
@@ -742,10 +817,18 @@ __global__ void k_expert_iq_w2(const ExpDesc* __restrict__ tab, const int* __res
     if (d.base == nullptr) return;
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     for (int ch = warp; ch < COLS / 128; ch += 8) {
-        const float4 hv = *reinterpret_cast<const float4*>(hbuf + (size_t)p * COLS + ch * 128 + lane * 4);
-        *reinterpret_cast<float4*>(xs + ch * 128 + lane * 4) =
-            make_float4(act_relu2(hv.x, clamp_scale), act_relu2(hv.y, clamp_scale),
-                        act_relu2(hv.z, clamp_scale), act_relu2(hv.w, clamp_scale));
+        const int col0 = ch * 128 + lane * 4;
+        const float4 hv = *reinterpret_cast<const float4*>(hbuf + (size_t)p * COLS + col0);
+        float v[4] = {act_relu2(hv.x, clamp_scale), act_relu2(hv.y, clamp_scale),
+                      act_relu2(hv.z, clamp_scale), act_relu2(hv.w, clamp_scale)};
+        if (d.flags & 2u) {
+            if ((d.flags & 8u) && had_w2) {
+                const float4 sv = *reinterpret_cast<const float4*>(had_w2 + col0);
+                v[0] *= sv.x; v[1] *= sv.y; v[2] *= sv.z; v[3] *= sv.w;
+            }
+            warp_fwht128(v, lane);
+        }
+        *reinterpret_cast<float4*>(xs + col0) = make_float4(v[0], v[1], v[2], v[3]);
     }
     __syncthreads();
     const uint8_t* base = d.base + d.w2off;
@@ -792,11 +875,11 @@ void launch_expert_pairs(const ExpDesc* tab, const int* d_ids, const int* d_pair
         }
 #endif
         if (g_expert_mode != 2) {
-            k_expert_iq_w1<<<dim3(4096 / 16, np), 256, 0, st>>>(tab, d_ids, d_pairs, sc.z, K10, sc.h);
+            k_expert_iq_w1<<<dim3(4096 / 16, np), 256, 0, st>>>(tab, d_ids, d_pairs, sc.z, K10, sc.h, g_fp32_had_w1);
         }
         if (g_probe) g_probe("x_w1");
         if (g_expert_mode != 1) {
-            k_expert_iq_w2<<<dim3(768 / 4, np), 256, 4096 * sizeof(float), st>>>(tab, d_ids, d_pairs, sc.h, clamp_scale, sc.y);
+            k_expert_iq_w2<<<dim3(768 / 4, np), 256, 4096 * sizeof(float), st>>>(tab, d_ids, d_pairs, sc.h, clamp_scale, sc.y, g_fp32_had_w2);
         }
         if (g_probe) g_probe("x_w2");
         return;

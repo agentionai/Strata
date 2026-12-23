@@ -201,6 +201,23 @@ static uint16_t f2bf(float f) {
     b += 0x7FFFu + ((b >> 16) & 1);
     return (uint16_t)(b >> 16);
 }
+static inline float f16_to_f32_host(uint16_t h) {
+    const uint32_t s = (uint32_t)(h & 0x8000u) << 16;
+    uint32_t e = (h >> 10) & 0x1Fu, m = h & 0x3FFu, bits;
+    if (e == 0) {
+        if (m == 0) bits = s;
+        else {
+            int sh = 0;
+            while (!(m & 0x400u)) { m <<= 1; ++sh; }
+            m &= 0x3FFu;
+            bits = s | ((uint32_t)(127 - 15 + 1 - sh) << 23) | (m << 13);
+        }
+    } else if (e == 31) bits = s | 0x7F800000u | (m << 13);
+    else bits = s | ((e + 112u) << 23) | (m << 13);
+    float f;
+    std::memcpy(&f, &bits, 4);
+    return f;
+}
 
 namespace {
 
@@ -484,6 +501,8 @@ struct Engine {
     size_t emb_row_bytes = 0;
     float* readout = nullptr;
     uint8_t* d_e8p = nullptr;
+    float* d_had_w1 = nullptr;
+    float* d_had_w2 = nullptr;
     uint8_t* d_sec4 = nullptr;
     uint8_t* d_r4_extra = nullptr;  // evictable surplus-VRAM R4 cache for subset of experts in tier.full
     size_t r4_extra_bytes = 0;
@@ -936,6 +955,11 @@ struct Engine {
         const uint8_t* src = P->ptr(*t);
         if (t->code == ncx::C_BF16) {
             CK(cudaMemcpy(d, src, (size_t)(N * K) * 2, cudaMemcpyHostToDevice));
+        } else if (t->code == ncx::C_F16) {
+            std::vector<uint16_t> tmp((size_t)(N * K));
+            const uint16_t* h = (const uint16_t*)src;
+            for (size_t i = 0; i < tmp.size(); ++i) tmp[i] = f2bf(f16_to_f32_host(h[i]));
+            CK(cudaMemcpy(d, tmp.data(), tmp.size() * 2, cudaMemcpyHostToDevice));
         } else if (t->code == ncx::C_F32) {
             std::vector<uint16_t> tmp((size_t)(N * K));
             const float* f = (const float*)src;
@@ -1737,6 +1761,15 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
         used0 = tb - fb;  // CUDA context + cuBLAS handle
     }
     ncx::set_gguf_iq_experts(pack.is_gguf);
+    if (!pack.had_signs_w1.empty()) {
+        d_had_w1 = dalloc<float>(pack.had_signs_w1.size(), &bytes_trunk);
+        CK(cudaMemcpy(d_had_w1, pack.had_signs_w1.data(), pack.had_signs_w1.size() * sizeof(float), cudaMemcpyHostToDevice));
+    }
+    if (!pack.had_signs_w2.empty()) {
+        d_had_w2 = dalloc<float>(pack.had_signs_w2.size(), &bytes_trunk);
+        CK(cudaMemcpy(d_had_w2, pack.had_signs_w2.data(), pack.had_signs_w2.size() * sizeof(float), cudaMemcpyHostToDevice));
+    }
+    ncx::set_hadamard_signs(d_had_w1, d_had_w2);
     if (pack.is_gguf && !std::getenv("NCX_W2P")) {
         // Measured across BW_BIG (5090), BW_SMALL (5060 Ti), ADA (4090), AMPERE (3090/3060), TURING (2080 Ti), VOLTA (V100):
         // W2P=2 wins for raw IQ experts (more CTAs/SM for LUT latency hiding); FULL 100% R4 overrides to W2P=4 in setup_experts().
@@ -2746,6 +2779,8 @@ void Engine::setup_experts() {
         if (thr > 0) {
             const size_t cpu_t = (size_t)std::max(1, std::min(Tmax, 8));  // CPU experts only run on decode_like (T <= 8): saves ~60 MiB VRAM vs sizing to Tmax=2048
             cpool.reset(new ncx::NcxCpuExpertPool(thr, pack.e8p));
+            cpool->set_hadamard_signs(pack.had_signs_w1.empty() ? nullptr : pack.had_signs_w1.data(),
+                                      pack.had_signs_w2.empty() ? nullptr : pack.had_signs_w2.data());
             h_lat.assign(cpu_t * LAT, 0);
             h_zf.assign(cpu_t * LAT, 0.f);
             h_ycpu.assign(cpu_t * TOPK * LAT, 0.f);

@@ -162,7 +162,17 @@ int code_from_name(const std::string& n) {
     if (n == "IQ3_S") return C_IQ3_S;
     if (n == "IQ4_XS") return C_IQ4_XS;
     if (n == "Q4_K") return C_Q4_K;
+    if (n == "Q5_K") return C_Q5_K;
+    if (n == "Q6_K") return C_Q6_K;
     if (n == "Q8_0") return C_Q8_0;
+    if (n == "F16") return C_F16;
+    if (n == "TQ2_T") return C_TQ2_T;
+    if (n == "TQK6") return C_TQK6;
+    if (n == "TQK7") return C_TQK7;
+    if (n == "TQP5") return C_TQP5;
+    if (n == "TQP6") return C_TQP6;
+    if (n == "TQP7") return C_TQP7;
+    if (n == "GGUF_MXFP4") return C_GGUF_MXFP4;
     return 0;
 }
 
@@ -176,18 +186,27 @@ uint64_t matrix_bytes(int code, uint64_t rows, uint64_t cols) {
         case C_S6_K: return n / 256 * 198;
         case C_S8_K: return n / 256 * 262;
         case C_MXFP4: return n / 2 + n / 32;
-        case C_BF16: case C_I16: case C_U16: return n * 2;
+        case C_BF16: case C_F16: case C_I16: case C_U16: return n * 2;
         case C_F32: case C_I32: return n * 4;
         case C_U8: return n;
-        case C_IQ1_M:   return n / 256 * 56;
-        case C_IQ2_XXS: return n / 256 * 66;
-        case C_IQ2_XS:  return n / 256 * 74;
-        case C_IQ2_S:   return n / 256 * 82;
-        case C_IQ3_XXS: return n / 256 * 98;
-        case C_IQ3_S:   return n / 256 * 110;
-        case C_IQ4_XS:  return n / 256 * 136;
-        case C_Q4_K:    return n / 256 * 144;
-        case C_Q8_0:    return n / 32 * 34;
+        case C_IQ1_M:      return n / 256 * 56;
+        case C_IQ2_XXS:    return n / 256 * 66;
+        case C_IQ2_XS:     return n / 256 * 74;
+        case C_IQ2_S:      return n / 256 * 82;
+        case C_IQ3_XXS:    return n / 256 * 98;
+        case C_IQ3_S:      return n / 256 * 110;
+        case C_IQ4_XS:     return n / 256 * 136;
+        case C_Q4_K:       return n / 256 * 144;
+        case C_Q5_K:       return n / 256 * 176;
+        case C_Q6_K:       return n / 256 * 210;
+        case C_Q8_0:       return n / 32 * 34;
+        case C_TQ2_T:      return n / 128 * 34;
+        case C_TQK6:       return n / 128 * 26;
+        case C_TQK7:       return n / 128 * 30;
+        case C_TQP5:       return n / 128 * 42;
+        case C_TQP6:       return n / 128 * 50;
+        case C_TQP7:       return n / 128 * 58;
+        case C_GGUF_MXFP4: return n / 32 * 17;
 #if defined(STRATA_USE_HIP)
         case C_R4_IQ3S:
         case C_R4_IQ3XXS:
@@ -475,17 +494,27 @@ bool Pack::open(const std::string& p, std::string& err) {
 
 static int gguf_type_to_ncx_code(uint32_t gt) {
     switch (gt) {
-        case 0:  return C_F32;
-        case 8:  return C_Q8_0;
-        case 12: return C_Q4_K;
-        case 16: return C_IQ2_XXS;
-        case 17: return C_IQ2_XS;
-        case 18: return C_IQ3_XXS;
-        case 21: return C_IQ3_S;
-        case 22: return C_IQ2_S;
-        case 23: return C_IQ4_XS;
-        case 29: return C_IQ1_M;
-        case 30: return C_BF16;
+        case 0:   return C_F32;
+        case 1:   return C_F16;
+        case 8:   return C_Q8_0;
+        case 12:  return C_Q4_K;
+        case 13:  return C_Q5_K;
+        case 14:  return C_Q6_K;
+        case 16:  return C_IQ2_XXS;
+        case 17:  return C_IQ2_XS;
+        case 18:  return C_IQ3_XXS;
+        case 21:  return C_IQ3_S;
+        case 22:  return C_IQ2_S;
+        case 23:  return C_IQ4_XS;
+        case 29:  return C_IQ1_M;
+        case 30:  return C_BF16;
+        case 39:  return C_GGUF_MXFP4;
+        case 144: return C_TQ2_T;
+        case 145: return C_TQK6;
+        case 146: return C_TQK7;
+        case 147: return C_TQP5;
+        case 148: return C_TQP6;
+        case 149: return C_TQP7;
         default: return 0;
     }
 }
@@ -493,9 +522,12 @@ static int gguf_type_to_ncx_code(uint32_t gt) {
 static const char* ncx_code_name(int c) {
     switch (c) {
         case C_F32: return "F32";
+        case C_F16: return "F16";
         case C_BF16: return "BF16";
         case C_Q8_0: return "Q8_0";
         case C_Q4_K: return "Q4_K";
+        case C_Q5_K: return "Q5_K";
+        case C_Q6_K: return "Q6_K";
         case C_IQ1_M: return "IQ1_M";
         case C_IQ2_XXS: return "IQ2_XXS";
         case C_IQ2_XS: return "IQ2_XS";
@@ -503,6 +535,13 @@ static const char* ncx_code_name(int c) {
         case C_IQ3_XXS: return "IQ3_XXS";
         case C_IQ3_S: return "IQ3_S";
         case C_IQ4_XS: return "IQ4_XS";
+        case C_GGUF_MXFP4: return "GGUF_MXFP4";
+        case C_TQ2_T: return "TQ2_T";
+        case C_TQK6: return "TQK6";
+        case C_TQK7: return "TQK7";
+        case C_TQP5: return "TQP5";
+        case C_TQP6: return "TQP6";
+        case C_TQP7: return "TQP7";
         default: return "UNKNOWN";
     }
 }
@@ -554,6 +593,31 @@ bool Pack::open_gguf(std::string& err) {
     int n_blocks = 40;
     n_experts = 512;
     std::string arch;
+    // prism.hadamard.* (AgentionAI Gyro block-Hadamard rotated routed experts)
+    int had_ver = 0;
+    int had_bs = 0;
+    int trellis_bits = 0;
+    std::string had_transform, had_axis, had_sign_mode;
+    std::vector<int> had_widths;
+    std::vector<float> had_vals;
+    std::vector<std::string> had_weights;
+    std::vector<std::string> had_inv_weights;
+    had_block = 0;
+    had_signs_w1.clear();
+    had_signs_w2.clear();
+
+    auto read_int_scalar = [&](uint32_t vt, int64_t& out) -> bool {
+        if (vt == 0) { if (!need(1)) return false; out = map[pos++]; return true; }
+        if (vt == 1) { if (!need(1)) return false; out = (int8_t)map[pos++]; return true; }
+        if (vt == 2) { if (!need(2)) return false; out = rd16(map + pos); pos += 2; return true; }
+        if (vt == 3) { if (!need(2)) return false; out = (int16_t)rd16(map + pos); pos += 2; return true; }
+        if (vt == 4) { uint32_t v = 0; if (!r32(v)) return false; out = (int64_t)v; return true; }
+        if (vt == 5) { uint32_t v = 0; if (!r32(v)) return false; out = (int32_t)v; return true; }
+        if (vt == 10) { uint64_t v = 0; if (!r64(v)) return false; out = (int64_t)v; return true; }
+        if (vt == 11) { uint64_t v = 0; if (!r64(v)) return false; out = (int64_t)v; return true; }
+        return false;
+    };
+
     for (uint64_t i = 0; i < nkv; ++i) {
         std::string k;
         uint32_t vt = 0;
@@ -562,9 +626,97 @@ bool Pack::open_gguf(std::string& err) {
         if (k == "general.alignment" && (vt == 4 || vt == 5)) { uint32_t v = 0; if (!r32(v)) return false; if (v) alignment = v; continue; }
         if (k == "nemochonk.block_count" && (vt == 4 || vt == 5)) { uint32_t v = 0; if (!r32(v)) return false; n_blocks = (int)v; continue; }
         if (k == "nemochonk.expert_count" && (vt == 4 || vt == 5)) { uint32_t v = 0; if (!r32(v)) return false; n_experts = (int)v; continue; }
+        if (k == "prism.hadamard.version") { int64_t v = 0; if (!read_int_scalar(vt, v)) return false; had_ver = (int)v; continue; }
+        if (k == "prism.hadamard.block_size") { int64_t v = 0; if (!read_int_scalar(vt, v)) return false; had_bs = (int)v; continue; }
+        if (k == "prism.hadamard.transform" && vt == 8) { if (!rstr(had_transform)) return false; continue; }
+        if (k == "prism.hadamard.axis" && vt == 8) { if (!rstr(had_axis)) return false; continue; }
+        if (k == "prism.hadamard.sign_mode" && vt == 8) { if (!rstr(had_sign_mode)) return false; continue; }
+        if (k == "agention.trellis.state_bits") { int64_t v = 0; if (!read_int_scalar(vt, v)) return false; trellis_bits = (int)v; continue; }
+        if (k == "prism.hadamard.sign_widths" && vt == 9) {
+            uint32_t et = 0; uint64_t cnt = 0;
+            if (!r32(et) || !r64(cnt)) return false;
+            had_widths.reserve((size_t)cnt);
+            for (uint64_t j = 0; j < cnt; ++j) {
+                int64_t v = 0;
+                if (!read_int_scalar(et, v)) { err = "bad prism.hadamard.sign_widths elem type"; return false; }
+                had_widths.push_back((int)v);
+            }
+            continue;
+        }
+        if (k == "prism.hadamard.sign_values" && vt == 9) {
+            uint32_t et = 0; uint64_t cnt = 0;
+            if (!r32(et) || !r64(cnt)) return false;
+            had_vals.reserve((size_t)cnt);
+            for (uint64_t j = 0; j < cnt; ++j) {
+                if (et == 6) {
+                    uint32_t u = 0; if (!r32(u)) return false;
+                    float f = 0.0f; std::memcpy(&f, &u, 4);
+                    had_vals.push_back(f);
+                } else {
+                    int64_t v = 0;
+                    if (!read_int_scalar(et, v)) { err = "bad prism.hadamard.sign_values elem type"; return false; }
+                    had_vals.push_back((float)v);
+                }
+            }
+            continue;
+        }
+        if ((k == "prism.hadamard.weight_names" || k == "prism.hadamard.inverse_weight_names") && vt == 9) {
+            uint32_t et = 0; uint64_t cnt = 0;
+            if (!r32(et) || !r64(cnt)) return false;
+            if (et != 8) { err = "bad prism.hadamard weight_names elem type"; return false; }
+            auto& dst = (k == "prism.hadamard.weight_names") ? had_weights : had_inv_weights;
+            dst.reserve((size_t)cnt);
+            for (uint64_t j = 0; j < cnt; ++j) {
+                std::string s;
+                if (!rstr(s)) return false;
+                dst.push_back(std::move(s));
+            }
+            continue;
+        }
         if (!skip_val(vt)) return false;
     }
     if (arch != "nemochonk") { err = "gguf general.architecture is not nemochonk (got '" + arch + "')"; return false; }
+    if (trellis_bits != 0 && trellis_bits != 15) {
+        err = "unsupported agention.trellis.state_bits " + std::to_string(trellis_bits) + " (expected 15)";
+        return false;
+    }
+    std::unordered_map<std::string, uint8_t> had_rotated;
+    if (had_ver != 0 || had_bs != 0 || !had_weights.empty()) {
+        if (had_ver != 1) { err = "unsupported prism.hadamard.version " + std::to_string(had_ver); return false; }
+        if (had_bs != 128) { err = "unsupported prism.hadamard.block_size " + std::to_string(had_bs) + " (expected 128)"; return false; }
+        if (had_transform != "normalized-sylvester-walsh-hadamard") { err = "unsupported prism.hadamard.transform '" + had_transform + "'"; return false; }
+        if (had_axis != "input-last-dimension") { err = "unsupported prism.hadamard.axis '" + had_axis + "'"; return false; }
+        if (had_sign_mode != "identity" && had_sign_mode != "explicit") { err = "unsupported prism.hadamard.sign_mode '" + had_sign_mode + "'"; return false; }
+        if (!had_inv_weights.empty()) { err = "prism.hadamard.inverse_weight_names is not supported in ncx"; return false; }
+        had_block = had_bs;
+        if (had_sign_mode == "explicit") {
+            size_t off = 0;
+            for (int w : had_widths) {
+                if (w <= 0 || off + (size_t)w > had_vals.size()) { err = "malformed prism.hadamard.sign_values"; return false; }
+                for (int j = 0; j < w; ++j) {
+                    const float sv = had_vals[off + (size_t)j];
+                    if (sv != 1.0f && sv != -1.0f) { err = "non +/-1 entry in prism.hadamard.sign_values"; return false; }
+                }
+                if (w == 768) had_signs_w1.assign(had_vals.begin() + (ptrdiff_t)off, had_vals.begin() + (ptrdiff_t)(off + 768));
+                else if (w == 4096) had_signs_w2.assign(had_vals.begin() + (ptrdiff_t)off, had_vals.begin() + (ptrdiff_t)(off + 4096));
+                off += (size_t)w;
+            }
+            if (off != had_vals.size()) { err = "prism.hadamard.sign_values length mismatch"; return false; }
+        }
+        for (const auto& wn : had_weights) {
+            const bool is_up = wn.size() > 18 && wn.rfind("blk.", 0) == 0 && wn.compare(wn.size() - 18, 18, ".ffn_up_exps.weight") == 0;
+            const bool is_dn = wn.size() > 20 && wn.rfind("blk.", 0) == 0 && wn.compare(wn.size() - 20, 20, ".ffn_down_exps.weight") == 0;
+            // Note: ".ffn_up_exps.weight" is 19 chars, ".ffn_down_exps.weight" is 21 chars
+            const bool ok_up = wn.size() > 19 && wn.rfind("blk.", 0) == 0 && wn.compare(wn.size() - 19, 19, ".ffn_up_exps.weight") == 0;
+            const bool ok_dn = wn.size() > 21 && wn.rfind("blk.", 0) == 0 && wn.compare(wn.size() - 21, 21, ".ffn_down_exps.weight") == 0;
+            (void)is_up; (void)is_dn;
+            if (!ok_up && !ok_dn) {
+                err = "prism.hadamard folds unsupported tensor '" + wn + "' (ncx supports routed ffn_{up,down}_exps only)";
+                return false;
+            }
+            had_rotated[wn] = 1;
+        }
+    }
 
     struct RawT {
         std::string name;
@@ -756,11 +908,20 @@ bool Pack::open_gguf(std::string& err) {
                 const uint32_t w2_raw = (uint32_t)matrix_bytes(ed->code, 768, 4096);
                 const uint32_t w2off  = (w1_raw + 63u) & ~63u;
                 const uint32_t sb_tot = w2off + ((w2_raw + 63u) & ~63u);
+                uint16_t exp_flags = 0;
+                if (had_rotated.count(bp + "ffn_up_exps.weight")) {
+                    exp_flags |= 1u;
+                    if (!had_signs_w1.empty()) exp_flags |= 4u;
+                }
+                if (had_rotated.count(bp + "ffn_down_exps.weight")) {
+                    exp_flags |= 2u;
+                    if (!had_signs_w2.empty()) exp_flags |= 8u;
+                }
                 for (int e = 0; e < n_experts; ++e) {
                     Expert x;
                     x.c1 = (uint8_t)eu->code;
                     x.c2 = (uint8_t)ed->code;
-                    x.flags = 0;
+                    x.flags = exp_flags;
                     x.off = eu->off + (uint64_t)e * (uint64_t)w1_raw;
                     x.w2_file_off = ed->off + (uint64_t)e * (uint64_t)w2_raw;
                     x.w1_raw_bytes = w1_raw;

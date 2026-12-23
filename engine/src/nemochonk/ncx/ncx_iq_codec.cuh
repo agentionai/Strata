@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <cstring>
 
-#if defined(__CUDACC__) || defined(STRATA_USE_HIP)
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -39,9 +39,18 @@ enum : int {
     DC_R4_IQ1_32    = 44,  // 256 elems, 144 B lossless R4 repack (IQ1_S, 8x32)
     DC_R4_IQ2_16    = 45,  // 256 elems, 144 B lossless R4 repack (IQ2_XS/S, 16x16)
     DC_R4_IQ1_16    = 46,  // 256 elems, 144 B lossless R4 repack (IQ1_M, 16x16)
+    DC_Q5_K         = 47,  // 256 elems, 176 B (GGUF 13)
+    DC_Q6_K         = 48,  // 256 elems, 210 B (GGUF 14)
+    DC_TQ2_T        = 49,  // 128 elems,  34 B (GGUF 144) ->  68 B per 256 elems
+    DC_TQK6         = 50,  // 128 elems,  26 B (GGUF 145) ->  52 B per 256 elems
+    DC_TQK7         = 51,  // 128 elems,  30 B (GGUF 146) ->  60 B per 256 elems
+    DC_TQP5         = 52,  // 128 elems,  42 B (GGUF 147) ->  84 B per 256 elems
+    DC_TQP6         = 53,  // 128 elems,  50 B (GGUF 148) -> 100 B per 256 elems
+    DC_TQP7         = 54,  // 128 elems,  58 B (GGUF 149) -> 116 B per 256 elems
+    DC_GGUF_MXFP4   = 55,  //  32 elems,  17 B (GGUF  39) -> 136 B per 256 elems
 };
 
-#if defined(__CUDACC__) || defined(STRATA_USE_HIP)
+#if defined(__CUDACC__) || defined(__HIPCC__)
 #define NCX_HD_INLINE __host__ __device__ __forceinline__
 #else
 #define NCX_HD_INLINE inline
@@ -51,21 +60,34 @@ NCX_HD_INLINE bool is_r4_iq_code(int code) {
     return code >= DC_R4_IQ3S_32 && code <= DC_R4_IQ1_16;
 }
 
+NCX_HD_INLINE bool is_trellis_code(int code) {
+    return code >= DC_TQ2_T && code <= DC_TQP7;
+}
+
 NCX_HD_INLINE bool is_gguf_iq_code(int code) {
-    return code >= DC_IQ1_M && code <= DC_R4_IQ1_16;
+    return code >= DC_IQ1_M && code <= DC_GGUF_MXFP4;
 }
 
 NCX_HD_INLINE int iq_sb_bytes(int code) {
     switch (code) {
-        case DC_IQ1_M:   return 56;
-        case DC_IQ2_XXS: return 66;
-        case DC_IQ2_XS:  return 74;
-        case DC_IQ2_S:   return 82;
-        case DC_IQ3_XXS: return 98;
-        case DC_IQ3_S:   return 110;
-        case DC_IQ4_XS:  return 136;
-        case DC_Q4_K:    return 144;
-        case DC_Q8_0:    return 272;  // 8 x 34 B (8 blocks of 32 = 256 elems)
+        case DC_IQ1_M:      return 56;
+        case DC_IQ2_XXS:    return 66;
+        case DC_IQ2_XS:     return 74;
+        case DC_IQ2_S:      return 82;
+        case DC_IQ3_XXS:    return 98;
+        case DC_IQ3_S:      return 110;
+        case DC_IQ4_XS:     return 136;
+        case DC_Q4_K:       return 144;
+        case DC_Q5_K:       return 176;
+        case DC_Q6_K:       return 210;
+        case DC_Q8_0:       return 272;  // 8 x 34 B (8 blocks of 32 = 256 elems)
+        case DC_TQ2_T:      return 68;   // 2 x 34 B (2 blocks of 128 = 256 elems)
+        case DC_TQK6:       return 52;   // 2 x 26 B
+        case DC_TQK7:       return 60;   // 2 x 30 B
+        case DC_TQP5:       return 84;   // 2 x 42 B
+        case DC_TQP6:       return 100;  // 2 x 50 B
+        case DC_TQP7:       return 116;  // 2 x 58 B
+        case DC_GGUF_MXFP4: return 136;  // 8 x 17 B (8 blocks of 32 = 256 elems)
         case DC_R4_IQ3S_32:
         case DC_R4_IQ3XXS_32:
         case DC_R4_IQ2_32:
@@ -73,15 +95,19 @@ NCX_HD_INLINE int iq_sb_bytes(int code) {
         case DC_R4_IQ2_16:
         case DC_R4_IQ1_16:
             return 144;
-        default:         return 0;
+        default:            return 0;
     }
 }
 
 namespace iqtab {
 #include "strata/quant/strata-quant-common.h"
+#include "../../../third_party/ggml/ggml-common-tq.h"
+#if defined(__CUDACC__) || defined(__HIPCC__)
+#include "../../kernels/cuda/tq_lut_i8.cuh"
+#endif
 }  // namespace iqtab
 
-#if defined(__CUDACC__) || defined(STRATA_USE_HIP)
+#if defined(__CUDACC__) || defined(__HIPCC__)
 
 __device__ __forceinline__ uint16_t iq_rd16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8);
@@ -96,6 +122,72 @@ __device__ __forceinline__ uint32_t iq_rd32(const uint8_t* p) {
 
 __device__ __forceinline__ float iq_fp16(uint16_t bits) {
     return __half2float(__ushort_as_half(bits));
+}
+
+__device__ __forceinline__ float iq_e8m0_half_f32(uint8_t e) {
+    // 0.5 * 2^(e - 127) = 2^(e - 128), exact for e >= 2; e==0 -> 2^-128, e==1 -> 2^-127
+    if (e < 2u) return __uint_as_float(0x00200000u << e);
+    return __uint_as_float(static_cast<uint32_t>(e - 1u) << 23);
+}
+
+// Extract 2 consecutive trellis states (t0 = 2*p, t1 = 2*p+1) for TQ2_T / TQK6 / TQK7 (p in 0..15)
+template <int CODE>
+__device__ __forceinline__ void tq_states2_dev(const uint8_t* qs, int p, uint32_t& s0, uint32_t& s1) {
+    const int t0 = p << 1;
+    if constexpr (CODE == DC_TQ2_T) {
+        const uint32_t prev = qs[(t0 + 31) & 31];
+        const uint32_t b0   = qs[t0];
+        const uint32_t b1   = qs[t0 + 1];
+        s0 = (prev << 8) | b0;
+        s1 = (b0 << 8) | b1;
+    } else {
+        constexpr int K = (CODE == DC_TQK6) ? 6 : 7;
+        constexpr int NB = 4 * K;
+        const int off1 = (30 - t0) * K;  // bit offset of step t1 = t0 + 1; step t0 is at off1 + K
+        const int b = off1 >> 3;
+        const int r = off1 & 7;
+        const int b1 = (b + 1 < NB) ? (b + 1) : (b + 1 - NB);
+        const int b2 = (b + 2 < NB) ? (b + 2) : (b + 2 - NB);
+        const int b3 = (b + 3 < NB) ? (b + 3) : (b + 3 - NB);
+        const uint32_t w = static_cast<uint32_t>(qs[b]) |
+                           (static_cast<uint32_t>(qs[b1]) << 8) |
+                           (static_cast<uint32_t>(qs[b2]) << 16) |
+                           (static_cast<uint32_t>(qs[b3]) << 24);
+        s1 = (w >> r) & 0xFFFFu;
+        s0 = (w >> (r + K)) & 0xFFFFu;
+    }
+}
+
+// Extract 4 consecutive pair-trellis states (4*p .. 4*p+3) for TQP5 / TQP6 / TQP7 (p in 0..15)
+template <int CODE>
+__device__ __forceinline__ void tqp_states4_dev(const uint8_t* qs, int p, uint32_t (&s)[4]) {
+    constexpr int K = (CODE == DC_TQP5) ? 5 : (CODE == DC_TQP6) ? 6 : 7;
+    constexpr int NB = 8 * K;
+    const int off3 = (60 - (p << 2)) * K;  // bit offset of step 4*p+3; steps 4*p+2..4*p are at +K, +2K, +3K
+    const int b = off3 >> 3;
+    const int r = off3 & 7;
+    uint64_t w = 0;
+    #pragma unroll
+    for (int j = 0; j < 6; ++j) {
+        const int idx = (b + j < NB) ? (b + j) : (b + j - NB);
+        w |= static_cast<uint64_t>(qs[idx]) << (8 * j);
+    }
+    s[3] = static_cast<uint32_t>(w >> r) & 0xFFFFu;
+    s[2] = static_cast<uint32_t>(w >> (r + K)) & 0xFFFFu;
+    s[1] = static_cast<uint32_t>(w >> (r + 2 * K)) & 0xFFFFu;
+    s[0] = static_cast<uint32_t>(w >> (r + 3 * K)) & 0xFFFFu;
+}
+
+__device__ __forceinline__ float tq_step_elem_f32(uint32_t state, int elem4) {
+    const uint32_t x = (state & TQ_STATE_MASK) * 0x9e3779b1u;
+    const uint32_t pt = (elem4 < 2) ? (x >> 21) : ((x >> 10) & 2047u);
+    return iq_fp16(iqtab::tq_lut_f16[pt * 2u + (elem4 & 1)]);
+}
+
+__device__ __forceinline__ float tqp_step_elem_f32(uint32_t state, int elem2) {
+    const uint32_t x = (state & TQ_STATE_MASK) * 0x9e3779b1u;
+    const uint32_t pt = x >> 21;
+    return iq_fp16(iqtab::tq_lut_f16[pt * 2u + (elem2 & 1)]);
 }
 
 __device__ __forceinline__ uint2 iq_load_iq1s_u2(uint32_t idx) {
@@ -226,10 +318,81 @@ __device__ __forceinline__ float iq_sb_dec_dev(int code, const uint8_t* sb, int 
             const uint32_t nib = (ib & 1) ? static_cast<uint32_t>(byte >> 4) : static_cast<uint32_t>(byte & 0x0Fu);
             return d * static_cast<float>(sc) * static_cast<float>(nib) - dmin * static_cast<float>(mn);
         }
+        case DC_Q5_K: {
+            const float d = iq_fp16(iq_rd16(sb));
+            const float dmin = iq_fp16(iq_rd16(sb + 2));
+            uint8_t sc = 0, mn = 0;
+            iq_k4_sc_min(ib, sb + 4, sc, mn);
+            const int pos = t & 31;
+            const uint8_t byte = sb[48 + ((ib >> 1) << 5) + pos];
+            const uint32_t lo = (ib & 1) ? static_cast<uint32_t>(byte >> 4) : static_cast<uint32_t>(byte & 0x0Fu);
+            const uint32_t hi = (static_cast<uint32_t>(sb[16 + pos]) >> ib) & 1u;
+            return d * static_cast<float>(sc) * static_cast<float>(lo | (hi << 4)) - dmin * static_cast<float>(mn);
+        }
+        case DC_Q6_K: {
+            const int h = t >> 7;
+            const int q32 = (t >> 5) & 3;
+            const int pos = t & 31;
+            const uint8_t lo_b = sb[(h << 6) + pos + ((q32 & 1) << 5)];
+            const int lo = (q32 < 2) ? (lo_b & 0x0F) : (lo_b >> 4);
+            const int hi = (sb[128 + (h << 5) + pos] >> (2 * q32)) & 3;
+            const int q6 = (lo | (hi << 4)) - 32;
+            const int8_t sc = static_cast<int8_t>(sb[192 + (t >> 4)]);
+            return iq_fp16(iq_rd16(sb + 208)) * static_cast<float>(sc) * static_cast<float>(q6);
+        }
         case DC_Q8_0: {
             const uint8_t* blk = sb + ib * 34;
             const float d = iq_fp16(iq_rd16(blk));
             return d * static_cast<float>(static_cast<int8_t>(blk[2 + (t & 31)]));
+        }
+        case DC_GGUF_MXFP4: {
+            static constexpr int8_t kMx2[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+            const uint8_t* blk = sb + ib * 17;
+            const int pos = t & 31;
+            const uint8_t byte = blk[1 + (pos & 15)];
+            const int nib = (pos < 16) ? (byte & 0x0Fu) : (byte >> 4);
+            return iq_e8m0_half_f32(blk[0]) * static_cast<float>(kMx2[nib]);
+        }
+        case DC_TQ2_T:
+        case DC_TQK6:
+        case DC_TQK7: {
+            const int bsz = (code == DC_TQ2_T) ? 34 : (code == DC_TQK6) ? 26 : 30;
+            const uint8_t* blk = sb + (t >> 7) * bsz;
+            const float d = iq_fp16(iq_rd16(blk));
+            const int lt = t & 127;
+            const int step = lt >> 2;
+            uint32_t s = 0;
+            if (code == DC_TQ2_T) {
+                s = (static_cast<uint32_t>(blk[2 + ((step + 31) & 31)]) << 8) | blk[2 + step];
+            } else {
+                const int K = (code == DC_TQK6) ? 6 : 7;
+                const int NB = 4 * K;
+                const int off = (31 - step) * K;
+                const int b = off >> 3;
+                const uint32_t w = static_cast<uint32_t>(blk[2 + b]) |
+                                   (static_cast<uint32_t>(blk[2 + ((b + 1 < NB) ? b + 1 : 0)]) << 8) |
+                                   (static_cast<uint32_t>(blk[2 + ((b + 2 < NB) ? b + 2 : (b + 2 - NB))]) << 16);
+                s = (w >> (off & 7)) & 0xFFFFu;
+            }
+            return d * tq_step_elem_f32(s, lt & 3);
+        }
+        case DC_TQP5:
+        case DC_TQP6:
+        case DC_TQP7: {
+            const int K = (code == DC_TQP5) ? 5 : (code == DC_TQP6) ? 6 : 7;
+            const int bsz = 2 + 8 * K;
+            const uint8_t* blk = sb + (t >> 7) * bsz;
+            const float d = iq_fp16(iq_rd16(blk));
+            const int lt = t & 127;
+            const int step = lt >> 1;
+            const int NB = 8 * K;
+            const int off = (63 - step) * K;
+            const int b = off >> 3;
+            const uint32_t w = static_cast<uint32_t>(blk[2 + b]) |
+                               (static_cast<uint32_t>(blk[2 + ((b + 1 < NB) ? b + 1 : 0)]) << 8) |
+                               (static_cast<uint32_t>(blk[2 + ((b + 2 < NB) ? b + 2 : (b + 2 - NB))]) << 16);
+            const uint32_t s = (w >> (off & 7)) & 0xFFFFu;
+            return d * tqp_step_elem_f32(s, lt & 1);
         }
         case DC_R4_IQ3S_32:
         case DC_R4_IQ3XXS_32:
@@ -469,11 +632,94 @@ __device__ __forceinline__ void iq_decode_lane(const uint8_t* __restrict__ sb, i
         const uint32_t u1 = iq_rd32(qs + 4);
         out.w0 = static_cast<int>((ib & 1) ? ((u0 >> 4) & 0x0F0F0F0Fu) : (u0 & 0x0F0F0F0Fu));
         out.w1 = static_cast<int>((ib & 1) ? ((u1 >> 4) & 0x0F0F0F0Fu) : (u1 & 0x0F0F0F0Fu));
+    } else if constexpr (CODE == DC_Q5_K) {
+        const float d = iq_fp16(iq_rd16(sb));
+        const float dmin = iq_fp16(iq_rd16(sb + 2));
+        uint8_t sc = 0, mn = 0;
+        iq_k4_sc_min(ib, sb + 4, sc, mn);
+        out.s0 = d * static_cast<float>(sc);
+        out.s1 = (sub == 0) ? (dmin * static_cast<float>(mn)) : 0.0f;
+        const uint8_t* qh = sb + 16 + sub * 8;
+        const uint8_t* qs = sb + 48 + ((ib >> 1) << 5) + sub * 8;
+        const uint32_t u0 = iq_rd32(qs), u1 = iq_rd32(qs + 4);
+        const uint32_t h0 = iq_rd32(qh), h1 = iq_rd32(qh + 4);
+        const uint32_t lo0 = (ib & 1) ? ((u0 >> 4) & 0x0F0F0F0Fu) : (u0 & 0x0F0F0F0Fu);
+        const uint32_t lo1 = (ib & 1) ? ((u1 >> 4) & 0x0F0F0F0Fu) : (u1 & 0x0F0F0F0Fu);
+        const uint32_t hi0 = ((h0 >> ib) & 0x01010101u) << 4;
+        const uint32_t hi1 = ((h1 >> ib) & 0x01010101u) << 4;
+        out.w0 = static_cast<int>(lo0 | hi0);
+        out.w1 = static_cast<int>(lo1 | hi1);
+    } else if constexpr (CODE == DC_Q6_K) {
+        const int h = lane >> 4;
+        const int q32 = (lane >> 2) & 3;
+        const int l32 = sub * 8;
+        const uint8_t* ql = sb + (h << 6) + ((q32 & 1) << 5) + l32;
+        const uint8_t* qh = sb + 128 + (h << 5) + l32;
+        const uint32_t l0 = iq_rd32(ql), l1 = iq_rd32(ql + 4);
+        const uint32_t h0 = iq_rd32(qh), h1 = iq_rd32(qh + 4);
+        const uint32_t lo0 = (q32 < 2) ? (l0 & 0x0F0F0F0Fu) : ((l0 >> 4) & 0x0F0F0F0Fu);
+        const uint32_t lo1 = (q32 < 2) ? (l1 & 0x0F0F0F0Fu) : ((l1 >> 4) & 0x0F0F0F0Fu);
+        const uint32_t hi0 = ((h0 >> (2 * q32)) & 0x03030303u) << 4;
+        const uint32_t hi1 = ((h1 >> (2 * q32)) & 0x03030303u) << 4;
+        const uint32_t q0 = lo0 | hi0, q1 = lo1 | hi1;
+        // Signed (q6 - 32) packed as 4 int8 bytes (wrap-safe: q6 in 0..63, subtract 0x20 per byte)
+        uint32_t r0 = 0, r1 = 0;
+        #pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            r0 |= static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int>((q0 >> (8 * k)) & 0xFFu) - 32)) << (8 * k);
+            r1 |= static_cast<uint32_t>(static_cast<uint8_t>(static_cast<int>((q1 >> (8 * k)) & 0xFFu) - 32)) << (8 * k);
+        }
+        out.w0 = static_cast<int>(r0);
+        out.w1 = static_cast<int>(r1);
+        out.s0 = iq_fp16(iq_rd16(sb + 208)) * static_cast<float>(static_cast<int8_t>(sb[192 + (lane >> 1)]));
     } else if constexpr (CODE == DC_Q8_0) {
         const uint8_t* blk = sb + ib * 34;
         out.s0 = iq_fp16(iq_rd16(blk));
         out.w0 = static_cast<int>(iq_rd32(blk + 2 + sub * 8));
         out.w1 = static_cast<int>(iq_rd32(blk + 6 + sub * 8));
+    } else if constexpr (CODE == DC_GGUF_MXFP4) {
+        static constexpr int8_t kMx2[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+        const uint8_t* blk = sb + ib * 17;
+        out.s0 = iq_e8m0_half_f32(blk[0]);
+        const uint8_t* qs = blk + 1 + (sub & 1) * 8;
+        const bool hi = (sub >= 2);
+        uint32_t r0 = 0, r1 = 0;
+        #pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            const uint8_t b0 = qs[k], b1 = qs[k + 4];
+            const int8_t v0 = kMx2[hi ? (b0 >> 4) : (b0 & 0x0Fu)];
+            const int8_t v1 = kMx2[hi ? (b1 >> 4) : (b1 & 0x0Fu)];
+            r0 |= static_cast<uint32_t>(static_cast<uint8_t>(v0)) << (8 * k);
+            r1 |= static_cast<uint32_t>(static_cast<uint8_t>(v1)) << (8 * k);
+        }
+        out.w0 = static_cast<int>(r0);
+        out.w1 = static_cast<int>(r1);
+    } else if constexpr (CODE == DC_TQ2_T || CODE == DC_TQK6 || CODE == DC_TQK7) {
+        constexpr int BSZ = (CODE == DC_TQ2_T) ? 34 : (CODE == DC_TQK6) ? 26 : 30;
+        const uint8_t* blk = sb + (lane >> 4) * BSZ;
+        const int p = lane & 15;
+        uint32_t s0, s1;
+        tq_states2_dev<CODE>(blk + 2, p, s0, s1);
+        const uint32_t x0 = (s0 & TQ_STATE_MASK) * 0x9e3779b1u;
+        const uint32_t x1 = (s1 & TQ_STATE_MASK) * 0x9e3779b1u;
+        out.w0 = static_cast<int>(static_cast<uint32_t>(iqtab::tq_lut_i8[x0 >> 21]) |
+                                  (static_cast<uint32_t>(iqtab::tq_lut_i8[(x0 >> 10) & 2047u]) << 16));
+        out.w1 = static_cast<int>(static_cast<uint32_t>(iqtab::tq_lut_i8[x1 >> 21]) |
+                                  (static_cast<uint32_t>(iqtab::tq_lut_i8[(x1 >> 10) & 2047u]) << 16));
+        out.s0 = iq_fp16(iq_rd16(blk)) * TQ_LUT_I8_SCALE;
+    } else if constexpr (CODE == DC_TQP5 || CODE == DC_TQP6 || CODE == DC_TQP7) {
+        constexpr int BSZ = (CODE == DC_TQP5) ? 42 : (CODE == DC_TQP6) ? 50 : 58;
+        const uint8_t* blk = sb + (lane >> 4) * BSZ;
+        const int p = lane & 15;
+        uint32_t s[4];
+        tqp_states4_dev<CODE>(blk + 2, p, s);
+        const uint32_t p0 = iqtab::tq_lut_i8[((s[0] & TQ_STATE_MASK) * 0x9e3779b1u) >> 21];
+        const uint32_t p1 = iqtab::tq_lut_i8[((s[1] & TQ_STATE_MASK) * 0x9e3779b1u) >> 21];
+        const uint32_t p2 = iqtab::tq_lut_i8[((s[2] & TQ_STATE_MASK) * 0x9e3779b1u) >> 21];
+        const uint32_t p3 = iqtab::tq_lut_i8[((s[3] & TQ_STATE_MASK) * 0x9e3779b1u) >> 21];
+        out.w0 = static_cast<int>(p0 | (p1 << 16));
+        out.w1 = static_cast<int>(p2 | (p3 << 16));
+        out.s0 = iq_fp16(iq_rd16(blk)) * TQ_LUT_I8_SCALE;
     } else if constexpr (CODE >= DC_R4_IQ3S_32 && CODE <= DC_R4_IQ1_16) {
         const float d_sup = *reinterpret_cast<const float*>(sb);
         const uint8_t scb = sb[4 + ib];
@@ -513,7 +759,7 @@ __device__ __forceinline__ float iq_lane_dot_q8(const IqLaneW& w, const int8_t* 
         int s = __dp4a(w.w0, x01.x, 0x4B400000);
         s = __dp4a(w.w1, x01.y, s);
         const float dot = (__uint_as_float(static_cast<uint32_t>(s)) - 12582912.0f) * (w.s0 * xd.x);
-        if constexpr (CODE == DC_Q4_K) {
+        if constexpr (CODE == DC_Q4_K || CODE == DC_Q5_K) {
             return fmaf(-w.s1, xd.y, dot);
         } else {
             return dot;
@@ -669,6 +915,40 @@ __device__ __forceinline__ float iq_lane_dot_sb_f32(int code, const uint8_t* sb,
             }
             return fmaf(acc, dl, -ml * xsum);
         }
+        case DC_Q5_K: {
+            const float d = iq_fp16(iq_rd16(sb));
+            const float dmin = iq_fp16(iq_rd16(sb + 2));
+            uint8_t sc = 0, mn = 0;
+            iq_k4_sc_min(ib, sb + 4, sc, mn);
+            const float dl = d * static_cast<float>(sc);
+            const float ml = dmin * static_cast<float>(mn);
+            const uint8_t* qh = sb + 16 + l * 8;
+            const uint8_t* qs = sb + 48 + ((ib >> 1) << 5) + l * 8;
+            float xsum = 0.0f;
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const uint32_t lo = (ib & 1) ? static_cast<uint32_t>(qs[k] >> 4) : static_cast<uint32_t>(qs[k] & 0x0Fu);
+                const uint32_t hi = ((static_cast<uint32_t>(qh[k]) >> ib) & 1u) << 4;
+                acc = fmaf(static_cast<float>(lo | hi), xv[k], acc);
+                xsum += xv[k];
+            }
+            return fmaf(acc, dl, -ml * xsum);
+        }
+        case DC_Q6_K: {
+            const int h = lane >> 4;
+            const int q32 = (lane >> 2) & 3;
+            const int l32 = l * 8;
+            const uint8_t* ql = sb + (h << 6) + ((q32 & 1) << 5) + l32;
+            const uint8_t* qh = sb + 128 + (h << 5) + l32;
+            const float dl = iq_fp16(iq_rd16(sb + 208)) * static_cast<float>(static_cast<int8_t>(sb[192 + (lane >> 1)]));
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int lo = (q32 < 2) ? (ql[k] & 0x0F) : (ql[k] >> 4);
+                const int hi = (qh[k] >> (2 * q32)) & 3;
+                acc = fmaf(static_cast<float>((lo | (hi << 4)) - 32), xv[k], acc);
+            }
+            return acc * dl;
+        }
         case DC_Q8_0: {
             const uint8_t* blk = sb + ib * 34;
             const float d = iq_fp16(iq_rd16(blk));
@@ -676,6 +956,29 @@ __device__ __forceinline__ float iq_lane_dot_sb_f32(int code, const uint8_t* sb,
             #pragma unroll
             for (int k = 0; k < 8; ++k) acc = fmaf(static_cast<float>(qs[k]), xv[k], acc);
             return acc * d;
+        }
+        case DC_GGUF_MXFP4: {
+            static constexpr int8_t kMx2[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+            const uint8_t* blk = sb + ib * 17;
+            const float dl = iq_e8m0_half_f32(blk[0]);
+            const uint8_t* qs = blk + 1 + (l & 1) * 8;
+            const bool hi = (l >= 2);
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) {
+                const int nib = hi ? (qs[k] >> 4) : (qs[k] & 0x0Fu);
+                acc = fmaf(static_cast<float>(kMx2[nib]), xv[k], acc);
+            }
+            return acc * dl;
+        }
+        case DC_TQ2_T:
+        case DC_TQK6:
+        case DC_TQK7:
+        case DC_TQP5:
+        case DC_TQP6:
+        case DC_TQP7: {
+            #pragma unroll
+            for (int k = 0; k < 8; ++k) acc = fmaf(iq_sb_dec_dev(code, sb, lane * 8 + k), xv[k], acc);
+            return acc;
         }
         default:
             return 0.0f;
@@ -884,6 +1187,41 @@ inline float iq_dot_sb_host(int code, const uint8_t* sb, const float* x) noexcep
             }
             return acc;
         }
+        case DC_Q5_K: {
+            const float d = iq_fp16_h(iq_rd16_h(sb));
+            const float dmin = iq_fp16_h(iq_rd16_h(sb + 2));
+            const uint8_t* qh = sb + 16;
+            for (int ib = 0; ib < 8; ++ib) {
+                uint8_t sc = 0, mn = 0;
+                iq_k4_sc_min_h(ib, sb + 4, sc, mn);
+                const float dl = d * static_cast<float>(sc);
+                const float ml = dmin * static_cast<float>(mn);
+                const uint8_t* qs = sb + 48 + ((ib >> 1) << 5);
+                float s = 0.0f, xs = 0.0f;
+                for (int j = 0; j < 32; ++j) {
+                    const uint32_t lo = (ib & 1) ? static_cast<uint32_t>(qs[j] >> 4) : static_cast<uint32_t>(qs[j] & 0x0Fu);
+                    const uint32_t hi = ((static_cast<uint32_t>(qh[j]) >> ib) & 1u) << 4;
+                    s += static_cast<float>(lo | hi) * x[ib * 32 + j];
+                    xs += x[ib * 32 + j];
+                }
+                acc += dl * s - ml * xs;
+            }
+            return acc;
+        }
+        case DC_Q6_K: {
+            const float d = iq_fp16_h(iq_rd16_h(sb + 208));
+            const uint8_t* ql = sb;
+            const uint8_t* qh = sb + 128;
+            const auto* sc = reinterpret_cast<const int8_t*>(sb + 192);
+            for (int e = 0; e < 256; ++e) {
+                const int h = e >> 7, q32 = (e >> 5) & 3, l = e & 31;
+                const uint8_t lb = ql[(h << 6) + l + ((q32 & 1) << 5)];
+                const int lo = (q32 < 2) ? (lb & 0x0F) : (lb >> 4);
+                const int hi = (qh[(h << 5) + l] >> (2 * q32)) & 3;
+                acc += d * static_cast<float>(sc[e >> 4]) * static_cast<float>((lo | (hi << 4)) - 32) * x[e];
+            }
+            return acc;
+        }
         case DC_Q8_0: {
             for (int ib = 0; ib < 8; ++ib) {
                 const uint8_t* blk = sb + ib * 34;
@@ -891,6 +1229,88 @@ inline float iq_dot_sb_host(int code, const uint8_t* sb, const float* x) noexcep
                 const auto* qs = reinterpret_cast<const int8_t*>(blk + 2);
                 float s = 0.0f;
                 for (int j = 0; j < 32; ++j) s += static_cast<float>(qs[j]) * x[ib * 32 + j];
+                acc += d * s;
+            }
+            return acc;
+        }
+        case DC_GGUF_MXFP4: {
+            static constexpr float kMx[16] = {
+                0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
+                0.0f,-0.5f,-1.0f,-1.5f,-2.0f,-3.0f,-4.0f,-6.0f
+            };
+            for (int ib = 0; ib < 8; ++ib) {
+                const uint8_t* blk = sb + ib * 17;
+                const uint8_t e = blk[0];
+                float sc = 0.0f;
+                if (e < 2u) { uint32_t u = 0x00400000u << e; std::memcpy(&sc, &u, 4); }
+                else { uint32_t u = static_cast<uint32_t>(e) << 23; std::memcpy(&sc, &u, 4); }
+                float s = 0.0f;
+                for (int j = 0; j < 16; ++j) {
+                    const uint8_t v = blk[1 + j];
+                    s += kMx[v & 0x0Fu] * x[ib * 32 + j] + kMx[v >> 4] * x[ib * 32 + j + 16];
+                }
+                acc += sc * s;
+            }
+            return acc;
+        }
+        case DC_TQ2_T:
+        case DC_TQK6:
+        case DC_TQK7: {
+            const int bsz = (code == DC_TQ2_T) ? 34 : (code == DC_TQK6) ? 26 : 30;
+            const int K = (code == DC_TQK6) ? 6 : 7;
+            const int NB = 4 * K;
+            for (int hb = 0; hb < 2; ++hb) {
+                const uint8_t* blk = sb + hb * bsz;
+                const float d = iq_fp16_h(iq_rd16_h(blk));
+                const uint8_t* qs = blk + 2;
+                float s = 0.0f;
+                for (int step = 0; step < 32; ++step) {
+                    uint32_t st = 0;
+                    if (code == DC_TQ2_T) {
+                        st = (static_cast<uint32_t>(qs[(step + 31) & 31]) << 8) | qs[step];
+                    } else {
+                        const int off = (31 - step) * K;
+                        const int b = off >> 3;
+                        const uint32_t w = static_cast<uint32_t>(qs[b]) |
+                                           (static_cast<uint32_t>(qs[(b + 1 < NB) ? b + 1 : 0]) << 8) |
+                                           (static_cast<uint32_t>(qs[(b + 2 < NB) ? b + 2 : (b + 2 - NB)]) << 16);
+                        st = (w >> (off & 7)) & 0xFFFFu;
+                    }
+                    const uint32_t hx = (st & TQ_STATE_MASK) * 0x9e3779b1u;
+                    const uint32_t pa = hx >> 21, pb = (hx >> 10) & 2047u;
+                    const float* xp = x + hb * 128 + step * 4;
+                    s += iq_fp16_h(iqtab::tq_lut_f16[pa * 2 + 0]) * xp[0] +
+                         iq_fp16_h(iqtab::tq_lut_f16[pa * 2 + 1]) * xp[1] +
+                         iq_fp16_h(iqtab::tq_lut_f16[pb * 2 + 0]) * xp[2] +
+                         iq_fp16_h(iqtab::tq_lut_f16[pb * 2 + 1]) * xp[3];
+                }
+                acc += d * s;
+            }
+            return acc;
+        }
+        case DC_TQP5:
+        case DC_TQP6:
+        case DC_TQP7: {
+            const int K = (code == DC_TQP5) ? 5 : (code == DC_TQP6) ? 6 : 7;
+            const int NB = 8 * K;
+            const int bsz = 2 + NB;
+            for (int hb = 0; hb < 2; ++hb) {
+                const uint8_t* blk = sb + hb * bsz;
+                const float d = iq_fp16_h(iq_rd16_h(blk));
+                const uint8_t* qs = blk + 2;
+                float s = 0.0f;
+                for (int step = 0; step < 64; ++step) {
+                    const int off = (63 - step) * K;
+                    const int b = off >> 3;
+                    const uint32_t w = static_cast<uint32_t>(qs[b]) |
+                                       (static_cast<uint32_t>(qs[(b + 1 < NB) ? b + 1 : 0]) << 8) |
+                                       (static_cast<uint32_t>(qs[(b + 2 < NB) ? b + 2 : (b + 2 - NB)]) << 16);
+                    const uint32_t st = (w >> (off & 7)) & 0xFFFFu;
+                    const uint32_t pt = ((st & TQ_STATE_MASK) * 0x9e3779b1u) >> 21;
+                    const float* xp = x + hb * 128 + step * 2;
+                    s += iq_fp16_h(iqtab::tq_lut_f16[pt * 2 + 0]) * xp[0] +
+                         iq_fp16_h(iqtab::tq_lut_f16[pt * 2 + 1]) * xp[1];
+                }
                 acc += d * s;
             }
             return acc;

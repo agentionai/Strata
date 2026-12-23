@@ -42,21 +42,25 @@ bool json_parse(const char* s, size_t n, Json& out, std::string& err);
 
 enum Code : int {
     C_S2_K = 2, C_S3_K = 3, C_S4_K = 4, C_S5_K = 5, C_S6_K = 6, C_S2_E8P = 7, C_S8_K = 8, C_MXFP4 = 9,
-    C_BF16 = 16, C_F32 = 17, C_I32 = 18, C_I16 = 19, C_U16 = 20, C_U8 = 21,
+    C_BF16 = 16, C_F32 = 17, C_I32 = 18, C_I16 = 19, C_U16 = 20, C_U8 = 21, C_F16 = 22,
     C_IQ1_M = 32, C_IQ2_XXS = 33, C_IQ2_XS = 34, C_IQ2_S = 35,
     C_IQ3_XXS = 36, C_IQ3_S = 37, C_IQ4_XS = 38, C_Q4_K = 39, C_Q8_0 = 40,
 #if defined(STRATA_USE_HIP)
-    C_R4_IQ3S = 41, C_R4_IQ3XXS = 42, C_R4_IQ2_32 = 43, C_R4_IQ2_16 = 44, C_R4_IQ1_16 = 45
+    C_R4_IQ3S = 41, C_R4_IQ3XXS = 42, C_R4_IQ2_32 = 43, C_R4_IQ2_16 = 44, C_R4_IQ1_16 = 45,
 #else
     C_R4_IQ3S_32 = 41, C_R4_IQ3XXS_32 = 42, C_R4_IQ2_32 = 43,
-    C_R4_IQ1_32 = 44, C_R4_IQ2_16 = 45, C_R4_IQ1_16 = 46
+    C_R4_IQ1_32 = 44, C_R4_IQ2_16 = 45, C_R4_IQ1_16 = 46,
 #endif
+    C_Q5_K = 47, C_Q6_K = 48,
+    C_TQ2_T = 49, C_TQK6 = 50, C_TQK7 = 51,
+    C_TQP5 = 52, C_TQP6 = 53, C_TQP7 = 54,
+    C_GGUF_MXFP4 = 55
 };
 #if defined(STRATA_USE_HIP)
-inline bool code_is_gguf_iq(int code) { return code >= C_IQ1_M && code <= C_R4_IQ1_16; }
+inline bool code_is_gguf_iq(int code) { return code >= C_IQ1_M && code <= C_GGUF_MXFP4; }
 #else
 inline bool code_is_r4(int code) { return code >= C_R4_IQ3S_32 && code <= C_R4_IQ1_16; }
-inline bool code_is_gguf_iq(int code) { return code >= C_IQ1_M && code <= C_R4_IQ1_16; }
+inline bool code_is_gguf_iq(int code) { return code >= C_IQ1_M && code <= C_GGUF_MXFP4; }
 inline int r4_code_for(int code) {
     switch (code) {
         case C_IQ3_S:   return C_R4_IQ3S_32;
@@ -88,7 +92,7 @@ struct Tensor {
 
 struct Expert {
     uint8_t c1 = 0, c2 = 0;   // codec of w1 [4096,768] and w2 [768,4096]
-    uint16_t flags = 0;       // bit0 w1 fwht128, bit1 w2 fwht128
+    uint16_t flags = 0;       // bit0 w1 fwht128, bit1 w2 fwht128, bit2 w1 explicit prism signs, bit3 w2 explicit prism signs
     uint64_t off = 0;         // absolute file offset of w1 (or combined slab for .strata)
     uint64_t w2_file_off = 0; // absolute file offset of w2 (for .strata: off + w2off; for .gguf: ffn_down_exps slice)
     uint32_t bytes = 0, w2off = 0, lid = 0;
@@ -136,6 +140,9 @@ struct Pack {
     // Section 1 is read once, sequentially, into RAM (read_sec1) instead of being faulted in page by page
     uint8_t* sec1buf = nullptr;
     bool is_gguf = false;
+    int had_block = 0;                 // prism.hadamard.block_size (0 = none, 128 = Gyro FWHT128)
+    std::vector<float> had_signs_w1;   // [768] explicit +/-1 signs for ffn_up_exps (empty = identity)
+    std::vector<float> had_signs_w2;   // [4096] explicit +/-1 signs for ffn_down_exps (empty = identity)
     std::vector<std::vector<uint8_t>> synth_bufs;
     const uint8_t* ptr(const Tensor& t) const {
         if (t.synth_idx >= 0) return synth_bufs[(size_t)t.synth_idx].data();
