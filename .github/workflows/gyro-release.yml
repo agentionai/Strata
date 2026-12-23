@@ -41,10 +41,11 @@ jobs:
           PYTHONPATH=terminal:engine/third_party/strata-gguf-py pytest -q \
             terminal/tests/terminal/test_qwen4_gyro.py \
             terminal/tests/terminal/test_nemochonk_gyro.py \
-            terminal/tests/terminal/test_qwen4_gsq_rco.py \
-            terminal/tests/terminal/test_qwen4_offered_builds.py \
-            terminal/tests/terminal/test_qwen4_kquants.py \
-            terminal/tests/terminal/test_nemochonk_gsqrco.py
+            terminal/tests/terminal/test_nemochonk_gsqrco.py \
+            terminal/tools/test_qwen4_gsq_rco.py \
+            terminal/tools/test_qwen4_offered_builds.py \
+            terminal/tools/test_qwen4_kquants.py \
+            terminal/tools/test_qwen4_intel_tiers.py
 
   cuda:
     name: CUDA ${{ matrix.variant }} (Qwen4 + NemoChonk)
@@ -64,7 +65,7 @@ jobs:
             image: 12.9.1-devel-ubuntu24.04
             q4_archs: "61-real;70-real;75-real;86-real;89-real;89-virtual"
             ncx_archs: "61;70;75;80;86;89"
-            sm60: "OFF"
+            sm60: "ON"
     steps:
       - name: Install build tools
         run: |
