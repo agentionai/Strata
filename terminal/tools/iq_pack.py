@@ -283,10 +283,20 @@ def index_standalone(src, out, model: Model, compat_bf16: bool = False) -> int:
         print("this GGUF uses llama.cpp's merged tensors (attn_qkv_gate / ssm_beta_alpha / hc_*_down_inject); "
               "write the trunk view with terminal/tools/qwen4_split_gguf.py and pack that file")
         return 1
+    # Skip in-file MTP tail blocks (e.g. Qwen4-35B-A3B blk.40 when block_count=41, nextn_predict_layers=1),
+    # matching the expert-layout filter below so split-tensor Qwen4 Gyro GGUFs can be packed directly without
+    # duplicating the whole file into a trunk40 copy.
+    meta = model.files[0].metadata if model.files else {}
+    n_mtp = int(meta.get("qwen4exp.nextn_predict_layers", 0) or 0)
+    trunk_blocks = int(meta["qwen4exp.block_count"]) - n_mtp if (n_mtp > 0 and "qwen4exp.block_count" in meta) else None
     todo, problems = [], []
     for name, (g, t, mm, p) in model.where.items():
         if is_expert(t.name) or t.name in NOT_IN_PACK:
             continue
+        if trunk_blocks is not None and t.name.startswith("blk."):
+            parts = t.name.split(".")
+            if len(parts) >= 2 and parts[1].isdigit() and int(parts[1]) >= trunk_blocks:
+                continue
         if len(t.shape) > 3:
             print("tensor %s has %d dimensions; the index holds three" % (t.name, len(t.shape)))
             return 1

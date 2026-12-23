@@ -5711,6 +5711,14 @@ class GGMLQuantizationType(IntEnum):
     NVFP4   = 40
     Q1_0    = 41
     Q2_0    = 42
+    # AgentionAI Gyro trellis expert formats (docs/GYRO.md)
+    PTQ1_0  = 143
+    TQ2_T   = 144
+    TQK6    = 145
+    TQK7    = 146
+    TQP5    = 147
+    TQP6    = 148
+    TQP7    = 149
 
 
 class ExpertGatingFuncType(IntEnum):
@@ -5904,6 +5912,14 @@ GGML_QUANT_SIZES: dict[GGMLQuantizationType, tuple[int, int]] = {
     GGMLQuantizationType.NVFP4:   (64, 4 + 32),
     GGMLQuantizationType.Q1_0:    (128, 2 + 16),
     GGMLQuantizationType.Q2_0:    (64, 2 + 16),
+    # AgentionAI Gyro trellis expert formats (128 values per block)
+    GGMLQuantizationType.PTQ1_0:  (128, 28),
+    GGMLQuantizationType.TQ2_T:   (128, 34),
+    GGMLQuantizationType.TQK6:    (128, 26),
+    GGMLQuantizationType.TQK7:    (128, 30),
+    GGMLQuantizationType.TQP5:    (128, 42),
+    GGMLQuantizationType.TQP6:    (128, 50),
+    GGMLQuantizationType.TQP7:    (128, 58),
 }
 
 

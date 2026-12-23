@@ -269,7 +269,14 @@ bool NativeDense::weight_bytes_for(const std::vector<std::string>& shards, Weigh
         };
         for (const auto& path : shards) {
             strata::GgufFile gguf(path);
+            int64_t mtp_start = -1;
+            if (const auto* nm = gguf.get("qwen4exp.nextn_predict_layers"); nm && nm->u > 0) {
+                if (const auto* bc = gguf.get("qwen4exp.block_count"); bc && bc->u > nm->u)
+                    mtp_start = (int64_t) (bc->u - nm->u);
+            }
             for (const auto& tensor : gguf.tensors()) {
+                if (mtp_start >= 0 && tensor.name.rfind("blk.", 0) == 0 &&
+                    std::strtoll(tensor.name.c_str() + 4, nullptr, 10) >= mtp_start) continue;
                 // STRATA_HC_Q8: `load` copies the GGUF's Q8_0 hyper-connection rows of its layers (and the final mixer's)
                 // to the card, one cudaMalloc each, and the pack's bf16 rows get a Q8_0 copy below: priced as `load` makes them
                 if (hc_q8_env() && hc_q8_name(tensor.name) && tensor.shape.size() == 2) {
@@ -405,7 +412,14 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
             std::set<std::string> p_seen, p_hc_seen;
             for (const auto& path : shards) {
                 strata::GgufFile gguf(path);
+                int64_t mtp_start = -1;
+                if (const auto* nm = gguf.get("qwen4exp.nextn_predict_layers"); nm && nm->u > 0) {
+                    if (const auto* bc = gguf.get("qwen4exp.block_count"); bc && bc->u > nm->u)
+                        mtp_start = (int64_t) (bc->u - nm->u);
+                }
                 for (const auto& tensor : gguf.tensors()) {
+                    if (mtp_start >= 0 && tensor.name.rfind("blk.", 0) == 0 &&
+                        std::strtoll(tensor.name.c_str() + 4, nullptr, 10) >= mtp_start) continue;
                     if (eligible(tensor, include_ple_key) && !outside(tensor.name) &&
                         (in_range(tensor.name) || tensor.name.find("ple") != std::string::npos) &&
                         p_seen.insert(tensor.name).second) {
@@ -550,7 +564,14 @@ bool NativeDense::load(const std::vector<std::string>& shards, WeightTable& tabl
                     strata::kernels::native_mmvq_supported(tensor.type))
                     strata::platform::advise_willneed(gguf.tensor_data(tensor), bytes);
             }
+            int64_t mtp_start = -1;
+            if (const auto* nm = gguf.get("qwen4exp.nextn_predict_layers"); nm && nm->u > 0) {
+                if (const auto* bc = gguf.get("qwen4exp.block_count"); bc && bc->u > nm->u)
+                    mtp_start = (int64_t) (bc->u - nm->u);
+            }
             for (const auto& tensor : gguf.tensors()) {
+                if (mtp_start >= 0 && tensor.name.rfind("blk.", 0) == 0 &&
+                    std::strtoll(tensor.name.c_str() + 4, nullptr, 10) >= mtp_start) continue;
                 if (!eligible(tensor, include_ple_key) || outside(tensor.name)) continue;
                 if (!in_range(tensor.name) && tensor.name.find("ple") == std::string::npos) continue;
                 if (!seen.insert(tensor.name).second) {
